@@ -53,6 +53,8 @@ import {
 import { createEventController, type EventController } from './events.js';
 import { installTapToDismissKeyboard, syncNativeInput } from './input-native.js';
 import { collectSelectOptions, presentSelectPicker, selectedIndex } from './select.js';
+import { collectSvgTree, setSvgTree, SVG_TAGS } from './svg.js';
+import { setVideoSources } from './video.js';
 import {
   ensureRuntimeGlobals,
   makeNativeAnimationFrames,
@@ -239,7 +241,52 @@ export function makeHost(
   const rendersChildrenItself = (parent: MasonNode): boolean => {
     if (!isViewNode(parent)) return false;
     const tag = getTagName(parent);
-    return tag === 'select' || tag === 'optgroup' || tag === 'datalist';
+    return (
+      tag === 'select' ||
+      tag === 'optgroup' ||
+      tag === 'datalist' ||
+      tag === 'video' ||
+      (tag !== undefined && SVG_TAGS.has(tag))
+    );
+  };
+
+  /** Attributes as written, for elements the host draws from their attributes. */
+  const rawAttrs = new WeakMap<MasonNode, Record<string, string>>();
+  const recordsRawAttrs = (tag: string | undefined): boolean =>
+    tag === 'source' || (tag !== undefined && SVG_TAGS.has(tag));
+  const recordAttr = (node: MasonNode, name: string, value: string | undefined): void => {
+    let attrs = rawAttrs.get(node);
+    if (attrs === undefined) {
+      attrs = {};
+      rawAttrs.set(node, attrs);
+    }
+    if (value === undefined) delete attrs[name];
+    else attrs[name] = value;
+  };
+
+  const dirtySvgs = new Set<NSView>();
+  const dirtyVideos = new Set<NSView>();
+  /** Queues a redraw of the outermost `<svg>` containing `node`, and of a `<video>` owning it. */
+  const markDrawnAncestors = (node: MasonNode): void => {
+    let svg: NSView | undefined;
+    let cur: MasonNode | undefined = node;
+    let depth = 0;
+    while (cur !== undefined) {
+      if (isViewNode(cur)) {
+        const tag = getTagName(cur);
+        if (tag === 'svg') svg = cur;
+        else if (tag === 'video' && depth <= 1) dirtyVideos.add(cur);
+      }
+      cur = parents.get(cur);
+      depth++;
+    }
+    if (svg !== undefined) dirtySvgs.add(svg);
+  };
+  const isInsideSvg = (node: MasonNode): boolean => {
+    for (let cur = parents.get(node); cur !== undefined; cur = parents.get(cur)) {
+      if (isViewNode(cur) && getTagName(cur) === 'svg') return true;
+    }
+    return false;
   };
 
   const findNextNativeSibling = (
@@ -369,6 +416,8 @@ export function makeHost(
     if (isViewNode(node)) {
       accessibleControls.delete(node);
       selectLabels.delete(node);
+      dirtySvgs.delete(node);
+      dirtyVideos.delete(node);
     }
     if (isViewNode(node) && activeDialogs.has(node)) {
       activeDialogs.delete(node);
@@ -524,6 +573,16 @@ export function makeHost(
     setAttr(node, name, value, previous) {
       if (!isViewNode(node)) return;
       const lower = name.toLowerCase();
+      const tagName = getTagName(node);
+      if (recordsRawAttrs(tagName)) {
+        recordAttr(node, name, value);
+        markDrawnAncestors(node);
+        if (tagName !== 'svg' && tagName !== 'source') return;
+      } else if (isInsideSvg(node)) {
+        recordAttr(node, name, value);
+        markDrawnAncestors(node);
+        return;
+      }
       if (lower === 'open' && getTagName(node) === 'dialog') {
         const wanted = wantedControlled.get(node);
         if (!wanted?.has('open') && !wanted?.has('popoverOpen')) {
@@ -588,14 +647,18 @@ export function makeHost(
       siblings.splice(insertIndex, 0, node);
       parents.set(node, parent);
       attachNative(parent, node, nativeRef);
+      markDrawnAncestors(node);
     },
 
     remove(node) {
       closeDialogsInSubtree(node);
+      const parent = parents.get(node);
+      if (parent !== undefined) markDrawnAncestors(parent);
       detachLogical(node);
     },
 
     removeChildren(parent, nodes) {
+      markDrawnAncestors(parent);
       for (const node of nodes) {
         closeDialogsInSubtree(node);
         detachLogical(node);
@@ -626,6 +689,32 @@ export function makeHost(
     commit() {
       refreshAccessibilityLabels();
       for (const select of selectLabels.keys()) refreshSelect(select);
+      for (const svg of dirtySvgs) {
+        if (isInsideSvg(svg)) continue;
+        setSvgTree(
+          svg,
+          collectSvgTree<MasonNode>(svg, {
+            tagOf: (n) => getTagName(n),
+            attrsOf: (n) => rawAttrs.get(n) ?? {},
+            childrenOf: (n) => getChildren(n),
+          }),
+        );
+      }
+      dirtySvgs.clear();
+      for (const video of dirtyVideos) {
+        const sources = getChildren(video)
+          .filter((c) => isViewNode(c) && getTagName(c) === 'source')
+          .map((c) => {
+            const attrs = rawAttrs.get(c) ?? {};
+            return {
+              src: attrs['src'] ? resolveAssetUrl(attrs['src'], 'source', 'src') : '',
+              ...(attrs['type'] ? { type: attrs['type'] } : {}),
+            };
+          })
+          .filter((source) => source.src !== '');
+        setVideoSources(video, sources);
+      }
+      dirtyVideos.clear();
       if (pendingDialogs.size === 0) return;
       for (const [dialog, desired] of pendingDialogs) {
         const wantOpen = desired !== false;

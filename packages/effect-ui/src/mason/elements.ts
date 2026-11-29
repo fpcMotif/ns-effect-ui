@@ -65,6 +65,8 @@ import {
   U,
   Var,
 } from '@triniwiz/nativescript-masonkit';
+import { createSvgElementClass } from './svg.js';
+import { createVideoElementClass } from './video.js';
 
 /**
  * Lightweight DOM-compatible text node (`nodeType === 3`) that MasonKit's
@@ -199,7 +201,6 @@ const BLOCK_OVERRIDE_TAGS = [
   'tr',
   'th',
   'td',
-  'svg',
   'path',
   'circle',
   'rect',
@@ -266,6 +267,8 @@ const buildDefaultRegistry = (): Record<string, ElementConstructor> => {
     bdo: Bdo as unknown as ElementConstructor,
 
     a: MasonAnchor as unknown as ElementConstructor,
+    svg: createSvgElementClass(),
+    video: createVideoElementClass(),
 
     // Replaced / interactive controls
     img: Img as unknown as ElementConstructor,

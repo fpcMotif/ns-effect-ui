@@ -18,6 +18,7 @@ vi.mock('@nativescript/core', () => ({
   Screen: { mainScreen: { widthDIPs: 390, heightDIPs: 844 } },
   Utils: { openUrl: vi.fn(() => true) },
   Dialogs: { action: vi.fn(async () => 'Cancel') },
+  colorProperty: { setNative: Symbol('color:setNative') },
 }));
 
 vi.mock('@triniwiz/nativescript-masonkit', () => {
