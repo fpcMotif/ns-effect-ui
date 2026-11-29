@@ -135,13 +135,14 @@ describe('masonPostcss: declarations @nativescript/tailwind deletes', () => {
   });
 
   it('rewrites inline-flex, dynamic viewport units and sticky', async () => {
-    const css = await compile('inline-flex inline-grid inline-block h-dvh min-h-svh sticky');
+    const css = await compile('inline-flex inline-grid inline-block h-dvh min-h-svh sticky fixed');
     expect(declarations(css, '.inline-flex')).toEqual([{ display: 'flex' }]);
     expect(declarations(css, '.inline-grid')).toEqual([{ display: 'grid' }]);
     expect(declarations(css, '.inline-block')).toEqual([{ display: 'inline-block' }]);
     expect(declarations(css, '.h-dvh')).toEqual([{ height: '100vh' }]);
     expect(declarations(css, '.min-h-svh')).toEqual([{ 'min-height': '100vh' }]);
     expect(declarations(css, '.sticky')).toEqual([{ position: 'relative' }]);
+    expect(declarations(css, '.fixed')).toEqual([{ position: 'absolute' }]);
   });
 
   it('splits single-value logical axis shorthands into physical sides', async () => {

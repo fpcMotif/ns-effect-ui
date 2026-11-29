@@ -87,6 +87,7 @@ describe('normalizeMasonDeclaration', () => {
     ['display', 'inline-block', 'inline-block'],
     ['position', 'sticky', 'relative'],
     ['position', '-webkit-sticky', 'relative'],
+    ['position', 'fixed', 'absolute'],
     ['position', 'absolute', 'absolute'],
     ['height', '85dvh', '85vh'],
     ['max-height', 'calc(100svh - 2rem)', 'calc(100vh - 2rem)'],

@@ -23,7 +23,7 @@ import { Html, HtmlSubscription } from '@effect/ui/html';
 import * as Renderer from '@effect/ui/Renderer';
 import * as Router from '@effect/ui/Router';
 import type * as View from '@effect/ui/View';
-import { Application, Frame, Page, Utils, type View as NSView } from '@nativescript/core';
+import { Application, Frame, GridLayout, Page, Utils, type View as NSView } from '@nativescript/core';
 import { Scroll, View as MasonView } from '@triniwiz/nativescript-masonkit';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
@@ -31,7 +31,12 @@ import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import type * as AsyncResult from 'effect/reactivity/AsyncResult';
 import type * as Scope from 'effect/Scope';
-import { createDialogPresenter, type DialogMode, type DialogPresenter } from './dialog.js';
+import {
+  createDialogPresenter,
+  createTopLayerDialogPresenter,
+  type DialogMode,
+  type DialogPresenter,
+} from './dialog.js';
 import {
   createContainerNode,
   createMasonElement,
@@ -703,7 +708,7 @@ export function run<
     MasonView.preflight = true;
   }
 
-  const mountInto = (container: NSView, page?: Page): void => {
+  const mountInto = (container: NSView, page?: Page, topLayer?: NSView): void => {
     const onTitle = (title: string) => {
       if (page?.actionBar) {
         page.actionBar.title = title;
@@ -715,6 +720,9 @@ export function run<
       ...options,
       host: {
         ...options?.host,
+        dialogPresenter:
+          options?.host?.dialogPresenter ??
+          (topLayer ? createTopLayerDialogPresenter(topLayer) : undefined),
         onTitle,
       },
     });
@@ -732,6 +740,21 @@ export function run<
         return options.createRoot(mountInto);
       }
 
+      // `<dialog>` renders in a second MasonKit root above the Frame (the
+      // browser's top layer). MasonKit offsets `position: fixed` boxes by their
+      // root's window origin a second time, so this root starts at the window
+      // origin (under the status bar) and stops above the bottom safe area,
+      // keeping bottom-anchored sheets clear of the home indicator.
+      const topLayer = new Scroll() as unknown as NSView;
+      topLayer.className = 'mason-top-layer';
+      const topLayerStyle = topLayer.style as unknown as Record<string, unknown>;
+      topLayerStyle['width'] = '100%';
+      topLayerStyle['height'] = '100%';
+      topLayer.visibility = 'collapse';
+      const overflowing = topLayer as unknown as Record<string, unknown>;
+      overflowing['iosOverflowSafeArea'] = true;
+      overflowing['iosOverflowSafeAreaEnabled'] = true;
+
       const frame = new Frame();
       frame.navigate({
         create: () => {
@@ -748,12 +771,22 @@ export function run<
           scrollStyle['height'] = '100%';
 
           page.content = scroll;
-          mountInto(scroll, page);
+          mountInto(scroll, page, topLayer);
           return page;
         },
         animated: false,
       });
-      return frame;
+
+      const appRoot = new GridLayout();
+      (appRoot as unknown as Record<string, unknown>)['iosOverflowSafeArea'] = true;
+      appRoot.addChild(frame);
+      appRoot.addChild(topLayer);
+      appRoot.on('layoutChanged', () => {
+        const insets = appRoot.getSafeAreaInsets();
+        const bottom = Utils.layout.toDeviceIndependentPixels(insets.bottom);
+        if (topLayer.marginBottom !== bottom) topLayer.marginBottom = bottom;
+      });
+      return appRoot;
     },
   });
 }

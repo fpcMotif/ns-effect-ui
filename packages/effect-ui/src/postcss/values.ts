@@ -58,6 +58,10 @@ const VIEWPORT_VARIANT = /(\d|\.)[dsl](vh|vw|vmin|vmax)\b/gi;
  * - `display: inline-flex | inline-grid` → `flex | grid` (flex/grid items are
  *   blockified anyway; in block flow the box fills the line instead of shrinking)
  * - `position: sticky` → `relative` (MasonKit has no sticky positioning)
+ * - `position: fixed` → `absolute`: MasonKit re-parents fixed boxes natively,
+ *   placing them offset by their root's window origin twice and aborting the
+ *   app when one is removed. `MasonHost` renders `<dialog>` in a full-window
+ *   top layer, so `absolute` inside a dialog still covers the viewport.
  * - `Ndvh/svh/lvh` (and `vw`/`vmin`/`vmax` variants) → `Nvh` etc.
  * - `line-height` / `--tw-leading` lengths keep a unit (see {@link normalizeLineHeight})
  * - modern colour functions → `#rrggbb` / `rgba()` (see {@link convertModernColor})
@@ -69,6 +73,7 @@ export function normalizeMasonDeclaration(prop: string, value: string, options: 
     v = DISPLAY_FALLBACKS[v.trim().toLowerCase()] ?? v;
   } else if (name === 'position') {
     if (/^(-webkit-)?sticky$/i.test(v.trim())) v = 'relative';
+    else if (/^fixed$/i.test(v.trim())) v = 'absolute';
   } else if (name === 'line-height' || name === '--tw-leading') {
     v = normalizeLineHeight(v, options.spacing ?? DEFAULT_SPACING);
   }

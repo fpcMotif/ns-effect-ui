@@ -237,3 +237,164 @@ export function createDialogPresenter(): DialogPresenter {
     },
   };
 }
+
+/**
+ * Presents `<dialog>` elements inside `layer`, a MasonKit root stacked above
+ * the app's root (the browser's top layer), so the dialog stays in the same
+ * MasonKit hit-testing and CSS scope as the page. `layer` is collapsed while
+ * no dialog is open. Sheets (`data-presentation="sheet"`) use `fallback`.
+ */
+export function createTopLayerDialogPresenter(
+  layer: NSView,
+  fallback: DialogPresenter = createDialogPresenter(),
+): DialogPresenter {
+  interface Shown {
+    readonly wrapper: NSView;
+    readonly onCancel: () => void;
+    readonly modal: boolean;
+    readonly restoreStyle: (() => void) | undefined;
+  }
+  const shown = new Map<NSView, Shown>();
+  const sheets = new Set<NSView>();
+  const clickGuarded = new WeakSet<NSView>();
+  const layerAsParent = layer as unknown as {
+    addChild: (child: NSView) => void;
+    removeChild: (child: NSView) => void;
+  };
+
+  const onBackPressed = (args: unknown) => {
+    const top = [...shown.values()].pop();
+    if (!top) return;
+    (args as { cancel?: boolean }).cancel = true;
+    top.onCancel();
+  };
+
+  const updateLayer = (): void => {
+    const any = shown.size > 0;
+    layer.visibility = any ? 'visible' : 'collapse';
+    const android = (Application as unknown as { android?: { on?: Function; off?: Function } }).android;
+    try {
+      if (any) android?.on?.('activityBackPressed', onBackPressed);
+      else android?.off?.('activityBackPressed', onBackPressed);
+    } catch {
+      // Not on Android.
+    }
+  };
+
+  /**
+   * `@effect/ui-kit` resets a portal `<dialog>` to a zero-size fixed box whose
+   * fixed-position children cover the viewport; give it the layer's size so
+   * those children have a box to fill and receive taps.
+   */
+  const fillIfCollapsed = (dialog: NSView, popover: boolean): (() => void) | undefined => {
+    const style = dialog.style as unknown as Record<string, unknown>;
+    const zero = (v: unknown) => v === 0 || v === '0' || v === '0px' || (typeof v === 'object' && v !== null && (v as { value?: number }).value === 0);
+    if (!popover && !zero(style['width']) && !zero(style['height'])) return undefined;
+    const keys = ['position', 'left', 'top', 'width', 'height'] as const;
+    const saved = keys.map((k) => [k, style[k]] as const);
+    try {
+      style['position'] = 'absolute';
+      style['left'] = 0;
+      style['top'] = 0;
+      style['width'] = '100%';
+      style['height'] = '100%';
+    } catch {
+      return undefined;
+    }
+    return () => {
+      for (const [k, v] of saved) {
+        try {
+          style[k] = v;
+        } catch {
+          // Ignore.
+        }
+      }
+    };
+  };
+
+  const close = (dialog: NSView): boolean => {
+    const entry = shown.get(dialog);
+    if (!entry) return false;
+    shown.delete(dialog);
+    entry.restoreStyle?.();
+    try {
+      (entry.wrapper as unknown as { removeChild: (c: NSView) => void }).removeChild(dialog);
+    } catch {
+      // Already detached.
+    }
+    try {
+      layerAsParent.removeChild(entry.wrapper);
+    } catch {
+      // Already detached.
+    }
+    updateLayer();
+    return true;
+  };
+
+  return {
+    sync(dialog, desired, callbacks) {
+      const dialogAttrs = dialog as unknown as Record<string, string | undefined>;
+      if (sheets.has(dialog) || (desired !== false && dialogAttrs['data-presentation'] === 'sheet')) {
+        if (desired === false) sheets.delete(dialog);
+        else sheets.add(dialog);
+        fallback.sync(dialog, desired, callbacks);
+        return;
+      }
+      if (desired === false) {
+        close(dialog);
+        return;
+      }
+      if (shown.has(dialog)) return;
+
+      const modal = desired === 'modal';
+      const popover = desired === 'popover';
+      const wrapper = new Div() as unknown as NSView;
+      wrapper.className = `${currentThemeClass()} ns-effect-dialog-host`;
+      const ws = wrapper.style as unknown as Record<string, unknown>;
+      ws['position'] = 'absolute';
+      ws['left'] = 0;
+      ws['top'] = 0;
+      ws['width'] = '100%';
+      ws['height'] = '100%';
+      ws['display'] = 'flex';
+      ws['flexDirection'] = 'column';
+      ws['alignItems'] = popover ? 'stretch' : 'center';
+      ws['justifyContent'] = popover ? 'flex-start' : 'center';
+      ws['backgroundColor'] = modal ? 'rgba(0, 0, 0, 0.52)' : 'transparent';
+      if (!popover) ws['padding'] = 20;
+
+      if (!clickGuarded.has(dialog)) {
+        clickGuarded.add(dialog);
+        dialog.on('click', (event) => {
+          const ev = event as unknown as Record<string, unknown> | undefined;
+          if (typeof ev?.['stopPropagation'] === 'function') {
+            (ev['stopPropagation'] as () => void)();
+          }
+        });
+      }
+      if (modal) {
+        wrapper.on('click', () => callbacks.onCancel());
+      }
+
+      const restoreStyle = fillIfCollapsed(dialog, popover);
+      (wrapper as unknown as { addChild: (c: NSView) => void }).addChild(dialog);
+      layerAsParent.addChild(wrapper);
+      shown.set(dialog, { wrapper, onCancel: callbacks.onCancel, modal, restoreStyle });
+      updateLayer();
+    },
+
+    dispose(dialog) {
+      if (sheets.delete(dialog)) {
+        fallback.dispose(dialog);
+        return;
+      }
+      close(dialog);
+    },
+
+    disposeAll() {
+      for (const dialog of [...shown.keys()]) close(dialog);
+      sheets.clear();
+      fallback.disposeAll();
+    },
+  };
+}
