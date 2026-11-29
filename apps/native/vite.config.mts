@@ -52,14 +52,18 @@ const MASON_PROPS = new Set([
 
 const PREFIX = '--ns-mason-preserve-';
 
-function convertMasonValue(prop: string, raw: string): string {
+export function convertMasonValue(prop: string, raw: string): string {
+  // For `line-height`, a bare number is a font-size multiplier (e.g. `32` = 32x fontSize),
+  // so converted length units must preserve `px` (e.g. `leading-8` -> `32px`, not `32`).
+  const unitSuffix = prop === 'line-height' ? 'px' : '';
+
   // Tailwind v4 emits `calc(var(--spacing) * N)` where `--spacing: 0.25rem` (= 4 DIPs).
   let val = raw.replace(/calc\(\s*var\(--spacing\)\s*\*\s*(-?[\d.]+)\s*\)/g, (_, n: string) =>
-    String(Math.round(Number(n) * 4 * 100) / 100),
+    `${Math.round(Number(n) * 4 * 100) / 100}${unitSuffix}`,
   );
   // Convert `Nrem` to DIPs (`N * 16`).
   val = val.replace(/(-?[\d.]+)rem\b/g, (_, n: string) =>
-    String(Math.round(Number(n) * 16 * 100) / 100),
+    `${Math.round(Number(n) * 16 * 100) / 100}${unitSuffix}`,
   );
   // Tailwind v4 emits `repeat(N, minmax(0, 1fr))` -> MasonKit/Taffy accepts `repeat(N, 1fr)` or `1fr 1fr 1fr`.
   if (prop === 'grid-template-columns' || prop === 'grid-template-rows') {
@@ -70,7 +74,7 @@ function convertMasonValue(prop: string, raw: string): string {
   return val;
 }
 
-function makeMasonPostcssPlugins() {
+export function makeMasonPostcssPlugins() {
   const tailwindcssPostcss = require('@tailwindcss/postcss');
   const nsTailwind = require('@nativescript/tailwind');
   const postcssPresetEnv = require('postcss-preset-env');
@@ -99,6 +103,11 @@ function makeMasonPostcssPlugins() {
           const original = decl.prop.slice(PREFIX.length);
           decl.prop = original;
           decl.value = convertMasonValue(original, decl.value);
+        } else if (
+          decl.prop === 'line-height' &&
+          (decl.value.includes('var(--spacing)') || /\brem\b|-?[\d.]+rem\b/.test(decl.value))
+        ) {
+          decl.value = convertMasonValue('line-height', decl.value);
         }
       });
     },
