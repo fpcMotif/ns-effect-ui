@@ -18,10 +18,17 @@ import {
 const IOS_OVER_FULL_SCREEN = 5;
 const IOS_PAGE_SHEET = 1;
 
+/**
+ * How a `<dialog>` is shown: `'modal'` (`showModal()`), `true` (`show()` /
+ * the `open` attribute), `'popover'` (`popoverOpen`, the component draws its
+ * own backdrop and handles outside presses), or `false` (closed).
+ */
+export type DialogMode = 'modal' | 'popover' | boolean;
+
 export interface DialogPresenter {
   readonly sync: (
     dialog: NSView,
-    desired: 'modal' | boolean,
+    desired: DialogMode,
     callbacks: {
       readonly onCancel: () => void;
       readonly onClose: () => void;
@@ -114,7 +121,7 @@ export function createDialogPresenter(): DialogPresenter {
 
   return {
     sync(dialog, desired, { onCancel, onClose }) {
-      const wantOpen = desired === 'modal' || desired === true;
+      const wantOpen = desired !== false;
       const isOpen = active.has(dialog);
 
       if (wantOpen === isOpen) return;
@@ -129,6 +136,7 @@ export function createDialogPresenter(): DialogPresenter {
 
       const dialogAttrs = dialog as unknown as Record<string, string | undefined>;
       const isSheet = dialogAttrs['data-presentation'] === 'sheet';
+      const isPopover = !isSheet && desired === 'popover';
       const sheetOpts = isSheet ? parseSheetOptionsFromAttributes(dialogAttrs) : undefined;
 
       // Build a MasonKit modal wrapper. Standard `<dialog>` renders centered over a
@@ -146,6 +154,10 @@ export function createDialogPresenter(): DialogPresenter {
         rootStyle['justifyContent'] = 'flex-start';
         rootStyle['padding'] = 16;
         rootStyle['backgroundColor'] = 'transparent';
+      } else if (isPopover) {
+        rootStyle['alignItems'] = 'stretch';
+        rootStyle['justifyContent'] = 'flex-start';
+        rootStyle['backgroundColor'] = 'transparent';
       } else {
         rootStyle['alignItems'] = 'center';
         rootStyle['justifyContent'] = 'center';
@@ -161,7 +173,7 @@ export function createDialogPresenter(): DialogPresenter {
         }
       });
 
-      if (!isSheet) {
+      if (!isSheet && !isPopover) {
         root.on('click', () => {
           onCancel();
         });

@@ -14,6 +14,7 @@ import type * as Renderer from '@effect/ui/Renderer';
 import type * as View from '@effect/ui/View';
 import type { View as NSView } from '@nativescript/core';
 import { getTagName, isViewNode, type MasonNode } from './elements.js';
+import { setNativeInputHooks } from './input-native.js';
 
 export interface EventEntry {
   handlers: Readonly<Record<string, View.Handler<unknown, any>>>;
@@ -35,6 +36,8 @@ export interface EventController {
     options: Readonly<Record<string, View.EventOptions>>,
   ) => void;
   readonly wireSubmitTrigger: (node: NSView) => void;
+  /** Follows an `<a href>` tap with `navigate` unless a click handler prevented it. */
+  readonly wireAnchorTrigger: (node: NSView, navigate: (href: string) => boolean) => void;
   readonly ensureControlledListener: (node: NSView) => void;
   readonly fireDirect: (
     node: NSView,
@@ -143,6 +146,9 @@ export function createEventController(
   const entries = new WeakMap<NSView, EventEntry>();
   const controlledWired = new WeakSet<NSView>();
   const submitWired = new WeakSet<NSView>();
+  const anchorWired = new WeakSet<NSView>();
+  /** The value each text control last reported, so duplicate native notifications dispatch once. */
+  const reportedValues = new WeakMap<NSView, string>();
   let suppressing = false;
 
   const isNodeDisabled = (node: NSView): boolean => {
@@ -191,9 +197,19 @@ export function createEventController(
     return undefined;
   };
 
+  /** Reports edits a control never announced before its form's values are read. */
+  const flushUnreportedEdits = (root: MasonNode): void => {
+    if (isViewNode(root) && controlledWired.has(root)) {
+      const { value } = readInputState(root);
+      if (reportedValues.has(root) && reportedValues.get(root) !== value) reportInput(root, undefined);
+    }
+    for (const child of tree.childrenOf(root)) flushUnreportedEdits(child);
+  };
+
   const requestFormSubmit = (node: NSView): boolean => {
     const form = getTagName(node) === 'form' ? node : findEnclosingForm(node);
     if (!form) return false;
+    flushUnreportedEdits(form);
     const payload = collectFormFields(form, tree);
     return dispatchFrom(form, 'submit', payload);
   };
@@ -218,14 +234,65 @@ export function createEventController(
     );
   };
 
+  const reportInput = (node: NSView, event: Record<string, unknown> | undefined): void => {
+    const { value } = readInputState(node);
+    reportedValues.set(node, value);
+    const handled = dispatchFrom(node, 'input', buildControlPayload(node, event));
+    onControlledEdit(node, handled);
+  };
+
+  /**
+   * Return in a single-line field: a `keydown` for Enter, then, unless
+   * prevented, the browser's implicit submission of the enclosing form.
+   */
+  const pressEnter = (node: NSView): void => {
+    let prevented = false;
+    dispatchFrom(
+      node,
+      'keydown',
+      {
+        key: 'Enter',
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        composing: false,
+        repeat: false,
+        editable: true,
+        selectionStart: null,
+        selectionEnd: null,
+      },
+      () => {
+        prevented = true;
+      },
+    );
+    if (!prevented) requestFormSubmit(node);
+  };
+
   const ensureControlledListener = (node: NSView): void => {
     if (controlledWired.has(node)) return;
     controlledWired.add(node);
+    const tag = getTagName(node) ?? '';
+    const singleLine = tag === 'input';
+    reportedValues.set(node, readInputState(node).value);
 
     const onInput = (event?: Record<string, unknown>) => {
       if (suppressing) return;
-      const handled = dispatchFrom(node, 'input', buildControlPayload(node, event));
-      onControlledEdit(node, handled);
+      const { value } = readInputState(node);
+      if (singleLine && value.includes('\n')) {
+        const stripped = value.replace(/[\r\n]+/g, '');
+        suppressing = true;
+        try {
+          (node as unknown as Record<string, unknown>)['value'] = stripped;
+        } finally {
+          suppressing = false;
+        }
+        if (stripped !== reportedValues.get(node)) reportInput(node, undefined);
+        pressEnter(node);
+        return;
+      }
+      if (event === undefined && value === reportedValues.get(node)) return;
+      reportInput(node, event);
     };
 
     const onChange = (event?: Record<string, unknown>) => {
@@ -238,6 +305,37 @@ export function createEventController(
       node.on('input', onInput as never);
       node.on('change', onChange as never);
     }
+    if (tag === 'input' || tag === 'textarea') {
+      setNativeInputHooks(node, tag, {
+        onEdit: () => onInput(undefined),
+        onReturn: () => {
+          if (singleLine) pressEnter(node);
+        },
+      });
+    }
+  };
+
+  const wireAnchorTrigger = (node: NSView, navigate: (href: string) => boolean): void => {
+    if (anchorWired.has(node) || typeof node.on !== 'function') return;
+    anchorWired.add(node);
+    node.on('click', (rawEvent) => {
+      const event = rawEvent as unknown as Record<string, unknown> | undefined;
+      if (isNodeDisabled(node)) return;
+      const anyNode = node as unknown as Record<string, unknown>;
+      const href = typeof anyNode['href'] === 'string' ? anyNode['href'].trim() : '';
+      if (!href || anyNode['download'] !== undefined) return;
+      const target = typeof anyNode['target'] === 'string' ? anyNode['target'] : '';
+      const external = /^[a-z][a-z0-9+.-]*:/i.test(href);
+      if (target !== '' && target !== '_self' && !external) return;
+      // The element's own click handler is registered after this listener;
+      // its preventDefault is only visible once it has run.
+      queueMicrotask(() => {
+        if (event?.['defaultPrevented'] === true) return;
+        const entry = entries.get(node);
+        if (entry?.handlers['click'] !== undefined && entry.options['click']?.preventDefault === 'always') return;
+        navigate(href);
+      });
+    });
   };
 
   const wireSubmitTrigger = (node: NSView): void => {
@@ -369,6 +467,7 @@ export function createEventController(
       }
     },
     wireSubmitTrigger,
+    wireAnchorTrigger,
     ensureControlledListener,
     fireDirect,
     requestFormSubmit,

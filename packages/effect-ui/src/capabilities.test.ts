@@ -128,7 +128,7 @@ describe('NativeMotion (UI-thread animation mount & Command)', () => {
             MotionCard,
             {},
             container as unknown as NSView,
-            { host: mockHostOptions() },
+            { host: { ...mockHostOptions(), runsMounts: true } },
           );
 
           yield* Effect.sleep('25 millis');

@@ -9,6 +9,8 @@ import { Html, HtmlSubscription } from '@effect/ui/html';
 import { Application, Screen, type View as NSView } from '@nativescript/core';
 import type * as Context from 'effect/Context';
 import type { EventController } from './events.js';
+import { evaluateMediaQuery, type MediaEnvironment } from './media.js';
+import { installIntlPolyfill } from '../platform/intl.js';
 
 /**
  * Ensures lightweight standard JS runtime helpers expected by `@effect/ui`
@@ -29,6 +31,7 @@ export function ensureRuntimeGlobals(): void {
     const start = Date.now();
     g['performance'] = { now: () => Date.now() - start };
   }
+  installIntlPolyfill();
 }
 
 /**
@@ -150,216 +153,83 @@ export function makeNativeAnimationFrames(): HtmlSubscription.AnimationFrames {
   };
 }
 
-const MEDIA_ROOT_FONT_PX = 16;
-
-function parseMediaLengthPx(raw: string): number | undefined {
-  const m = raw.trim().match(/^(\d+(?:\.\d+)?|\.\d+)(px|r?em)?$/);
-  if (!m) return undefined;
-  const value = Number(m[1]);
-  if (!Number.isFinite(value)) return undefined;
-  const unit = m[2] ?? 'px';
-  if (unit === 'rem' || unit === 'em') return value * MEDIA_ROOT_FONT_PX;
-  return value;
-}
-
-function compareOp(lhs: number, op: string, rhs: number): boolean {
-  switch (op) {
-    case '<':
-      return lhs < rhs;
-    case '<=':
-      return lhs <= rhs;
-    case '>':
-      return lhs > rhs;
-    case '>=':
-      return lhs >= rhs;
-    case '=':
-      return lhs === rhs;
-    default:
-      return false;
-  }
-}
-
-function readViewportDimension(feature: 'width' | 'height'): number {
+function currentMediaEnvironment(appearance?: string): MediaEnvironment {
+  let width = 0;
+  let height = 0;
+  let colorScheme: 'light' | 'dark' = appearance === 'dark' ? 'dark' : 'light';
   try {
-    const s = Screen.mainScreen;
-    return feature === 'width' ? (s?.widthDIPs ?? 0) : (s?.heightDIPs ?? 0);
+    width = Screen.mainScreen?.widthDIPs ?? 0;
+    height = Screen.mainScreen?.heightDIPs ?? 0;
   } catch {
-    return 0;
+    // No screen outside a running app.
   }
-}
-
-function evalMediaFeature(
-  rawFeature: string,
-  appearanceOverride?: string,
-): boolean | undefined {
-  const f = rawFeature.trim().replace(/^\(+|\)+$/g, '').trim();
-  if (!f) return undefined;
-
-  const colorScheme = f.match(/^prefers-color-scheme\s*:\s*(dark|light)$/);
-  if (colorScheme) {
+  if (appearance === undefined) {
     try {
-      const appearance = appearanceOverride ?? Application.systemAppearance?.();
-      const isDark = appearance === 'dark';
-      return colorScheme[1] === 'dark' ? isDark : !isDark;
+      colorScheme = Application.systemAppearance?.() === 'dark' ? 'dark' : 'light';
     } catch {
-      return colorScheme[1] === 'light';
+      // Not available before the app launches.
     }
   }
-
-  const orientation = f.match(/^orientation\s*:\s*(landscape|portrait)$/);
-  if (orientation) {
-    try {
-      const s = Screen.mainScreen;
-      if (orientation[1] === 'landscape') {
-        return s ? s.widthDIPs > s.heightDIPs : false;
-      }
-      return s ? s.heightDIPs >= s.widthDIPs : true;
-    } catch {
-      return orientation[1] === 'portrait';
-    }
-  }
-
-  // Classic prefix syntax: (min-width: 48rem), (max-width: 768px), (min-height: 600px), etc.
-  const prefix = f.match(/^(min-|max-)?(width|height)\s*:\s*([^\s)]+)$/);
-  if (prefix && prefix[2] && prefix[3]) {
-    const px = parseMediaLengthPx(prefix[3]);
-    if (px === undefined) return undefined;
-    const actual = readViewportDimension(prefix[2] as 'width' | 'height');
-    if (prefix[1] === 'min-') return actual >= px;
-    if (prefix[1] === 'max-') return actual <= px;
-    return actual === px;
-  }
-
-  // CSS Media Queries Level 4 double-bounded range: (48rem <= width < 64rem)
-  const doubleRange = f.match(
-    /^([^\s<>=-]+)\s*(<=|<|>=|>)\s*(width|height)\s*(<=|<|>=|>)\s*([^\s<>=-]+)$/,
-  );
-  if (doubleRange && doubleRange[1] && doubleRange[2] && doubleRange[3] && doubleRange[4] && doubleRange[5]) {
-    const leftPx = parseMediaLengthPx(doubleRange[1]);
-    const rightPx = parseMediaLengthPx(doubleRange[5]);
-    if (leftPx === undefined || rightPx === undefined) return undefined;
-    const actual = readViewportDimension(doubleRange[3] as 'width' | 'height');
-    return (
-      compareOp(leftPx, doubleRange[2], actual) &&
-      compareOp(actual, doubleRange[4], rightPx)
-    );
-  }
-
-  // Level 4 single range: (width >= 48rem), (height < 800px), (width = 390px)
-  const featureFirst = f.match(/^(width|height)\s*(<=|>=|<|>|=)\s*([^\s)]+)$/);
-  if (featureFirst && featureFirst[1] && featureFirst[2] && featureFirst[3]) {
-    const px = parseMediaLengthPx(featureFirst[3]);
-    if (px === undefined) return undefined;
-    const actual = readViewportDimension(featureFirst[1] as 'width' | 'height');
-    return compareOp(actual, featureFirst[2], px);
-  }
-
-  // Level 4 reversed single range: (48rem <= width), (800px > height)
-  const valueFirst = f.match(/^([^\s<>=-]+)\s*(<=|>=|<|>|=)\s*(width|height)$/);
-  if (valueFirst && valueFirst[1] && valueFirst[2] && valueFirst[3]) {
-    const px = parseMediaLengthPx(valueFirst[1]);
-    if (px === undefined) return undefined;
-    const actual = readViewportDimension(valueFirst[3] as 'width' | 'height');
-    return compareOp(px, valueFirst[2], actual);
-  }
-
-  return undefined;
+  return { width, height, colorScheme, reducedMotion: isReducedMotion() };
 }
 
-function evalMediaClause(rawClause: string, appearanceOverride?: string): boolean | undefined {
-  let clause = rawClause.trim();
-  if (!clause) return undefined;
-
-  let negate = false;
-  if (clause.startsWith('not ')) {
-    negate = true;
-    clause = clause.slice(4).trim();
-  } else if (clause.startsWith('only ')) {
-    clause = clause.slice(5).trim();
-  }
-
-  const parts = clause
-    .split(/\band\b/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return undefined;
-
-  let evaluatedAny = false;
-  for (const part of parts) {
-    if (part === 'screen' || part === 'all') {
-      evaluatedAny = true;
-      continue;
+function isReducedMotion(): boolean {
+  try {
+    if (typeof __APPLE__ !== 'undefined' && __APPLE__ && typeof UIAccessibilityIsReduceMotionEnabled === 'function') {
+      return UIAccessibilityIsReduceMotionEnabled();
     }
-    if (part === 'print') {
-      return negate ? true : false;
-    }
-    const res = evalMediaFeature(part, appearanceOverride);
-    if (res === undefined) return undefined;
-    evaluatedAny = true;
-    if (!res) return negate ? true : false;
+  } catch {
+    // Ignore.
   }
-
-  if (!evaluatedAny) return undefined;
-  return negate ? false : true;
+  return false;
 }
 
-export function evalMediaQuery(query: string, appearanceOverride?: string): boolean | undefined {
-  const q = query.trim().toLowerCase();
-  if (!q) return undefined;
-
-  const clauses = q.split(',');
-  let matchedAny = false;
-  let evaluatedAny = false;
-  for (const clause of clauses) {
-    const res = evalMediaClause(clause, appearanceOverride);
-    if (res === undefined) continue;
-    evaluatedAny = true;
-    if (res) matchedAny = true;
-  }
-  return evaluatedAny ? matchedAny : undefined;
+function evalMediaQuery(query: string, appearance?: string): boolean | undefined {
+  return evaluateMediaQuery(query, currentMediaEnvironment(appearance));
 }
 
 /**
  * MediaQueries service backed by NativeScript's `Application.systemAppearance()`
- * and `Screen.mainScreen`.
+ * and `Screen.mainScreen`. Supports Media Queries Level 4 range syntax and
+ * `rem`/`em` lengths (1rem = 16px).
  */
 export function makeNativeMediaQueries(): HtmlSubscription.MediaQueries {
   return {
     matches: evalMediaQuery,
     listen(query, listener) {
-      const q = query.trim().toLowerCase();
-      const cleanups: Array<() => void> = [];
-
-      if (q.includes('prefers-color-scheme')) {
-        const handler = (args: { newValue?: string }) => {
-          const evaluated = evalMediaQuery(query, args.newValue);
-          if (evaluated !== undefined) listener(evaluated);
-        };
-        try {
-          Application.on(Application.systemAppearanceChangedEvent, handler as never);
-          cleanups.push(() => {
-            Application.off(Application.systemAppearanceChangedEvent, handler as never);
-          });
-        } catch {
-          // ignore in non-NativeScript environments
+      let last = evalMediaQuery(query);
+      const recheck = (args?: { newValue?: string }) => {
+        // The changed event carries the new appearance before systemAppearance() reports it.
+        const next = evalMediaQuery(query, typeof args?.newValue === 'string' ? args.newValue : undefined);
+        if (next !== undefined && next !== last) {
+          last = next;
+          listener(next);
         }
-      }
-      if (q.includes('orientation') || q.includes('width') || q.includes('height')) {
-        const handler = () => {
-          const next = evalMediaQuery(query);
-          if (next !== undefined) listener(next);
-        };
-        try {
-          Application.on(Application.orientationChangedEvent, handler as never);
-          cleanups.push(() => {
-            Application.off(Application.orientationChangedEvent, handler as never);
-          });
-        } catch {
-          // ignore in non-NativeScript environments
+      };
+      const deferred = () => {
+        recheck();
+        setTimeout(() => recheck(), 0);
+      };
+      const subscriptions: Array<[string, (args?: { newValue?: string }) => void]> = [
+        [Application.systemAppearanceChangedEvent, recheck],
+        [Application.orientationChangedEvent, deferred],
+        [Application.resumeEvent, () => recheck()],
+      ];
+      try {
+        for (const [event, handler] of subscriptions) {
+          Application.on(event, handler as never);
         }
+      } catch {
+        return () => {};
       }
       return () => {
-        for (const fn of cleanups) fn();
+        for (const [event, handler] of subscriptions) {
+          try {
+            Application.off(event, handler as never);
+          } catch {
+            // Ignore.
+          }
+        }
       };
     },
   };

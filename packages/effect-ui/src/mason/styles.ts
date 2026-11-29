@@ -2,6 +2,7 @@
  * Attribute, property, and inline style application for MasonKit / NativeScript views.
  */
 import type { View as NSView } from '@nativescript/core';
+import { normalizeMasonDeclaration } from '../postcss/values.js';
 
 type MutableView = Record<string, unknown> & {
   className: string;
@@ -52,7 +53,9 @@ export function parseInlineStyle(css: string): Map<string, string> {
  */
 function normalizeInlineStyleValue(prop: string, value: string): unknown {
   if (prop.startsWith('--')) return value;
-  const trimmed = value.trim();
+  const trimmed = normalizeMasonDeclaration(prop, value.trim()).trim();
+  // MasonKit reads a unitless line-height as a multiplier of the font size.
+  if (prop === 'line-height') return trimmed;
   if (/^-?\d+(?:\.\d+)?px$/.test(trimmed)) {
     return Number.parseFloat(trimmed);
   }
@@ -114,9 +117,13 @@ function setDisabledState(view: MutableView, disabled: boolean): void {
   view._onCssStateChange?.();
 }
 
-function setHiddenState(view: MutableView, hidden: boolean): void {
+const closedPopovers = new WeakSet<MutableView>();
+const hiddenViews = new WeakSet<MutableView>();
+
+/** Shows `view` only while it is neither `hidden` nor a closed popover. */
+function applyVisibility(view: MutableView): void {
   const style = view.style;
-  if (hidden) {
+  if (hiddenViews.has(view) || closedPopovers.has(view)) {
     if (style && !hiddenDisplayCache.has(view)) {
       hiddenDisplayCache.set(view, style['display']);
     }
@@ -140,8 +147,72 @@ function setHiddenState(view: MutableView, hidden: boolean): void {
       }
     }
   }
+}
+
+function setHiddenState(view: MutableView, hidden: boolean): void {
+  if (hidden) hiddenViews.add(view);
+  else hiddenViews.delete(view);
+  applyVisibility(view);
   view['hidden'] = hidden ? '' : undefined;
   view._onCssStateChange?.();
+}
+
+/**
+ * `popoverOpen` on a non-`<dialog>` element: as with the browser's
+ * `[popover]:not(:popover-open) { display: none }`, a closed popover is hidden.
+ */
+export function setPopoverOpenState(rawView: NSView, open: boolean): void {
+  const view = rawView as unknown as MutableView;
+  if (open) closedPopovers.delete(view);
+  else closedPopovers.add(view);
+  view['popoverOpen'] = open;
+  applyVisibility(view);
+  view._onCssStateChange?.();
+}
+
+const TAG_ROLES: Readonly<Record<string, string>> = {
+  button: 'button',
+  summary: 'button',
+  a: 'link',
+  select: 'button',
+};
+
+const ARIA_ROLES: Readonly<Record<string, string>> = {
+  button: 'button',
+  link: 'link',
+  heading: 'header',
+  img: 'image',
+  image: 'image',
+  checkbox: 'checkbox',
+  switch: 'switch',
+  radio: 'radioButton',
+  tab: 'button',
+  menuitem: 'button',
+  option: 'button',
+  slider: 'adjustable',
+  progressbar: 'progressBar',
+  searchbox: 'search',
+  text: 'staticText',
+  none: 'none',
+  presentation: 'none',
+};
+
+/**
+ * Makes interactive HTML elements native accessibility elements. Returns
+ * `true` when the element is a control whose label comes from its text.
+ */
+export function initAccessibility(rawView: NSView, tag: string): boolean {
+  const view = rawView as unknown as MutableView;
+  const role = TAG_ROLES[tag];
+  if (role !== undefined) {
+    view['accessible'] = true;
+    view['accessibilityRole'] = role;
+    return true;
+  }
+  if (tag === 'img') {
+    view['accessibilityRole'] = 'image';
+  }
+  return false;
 }
 
 /**
@@ -201,6 +272,31 @@ export function applyAttr(
     case 'aria-label': {
       view['aria-label'] = value;
       view['accessibilityLabel'] = value ?? '';
+      if (value !== undefined) view['accessible'] = true;
+      view._onCssStateChange?.();
+      return;
+    }
+    case 'alt': {
+      view['alt'] = value;
+      if (view['aria-label'] == null) view['accessibilityLabel'] = value ?? '';
+      view['accessible'] = value !== undefined && value !== '';
+      return;
+    }
+    case 'data-testid':
+    case 'data-test-id':
+    case 'data-test': {
+      view[name] = value;
+      view['testID'] = value ?? '';
+      view._onCssStateChange?.();
+      return;
+    }
+    case 'role': {
+      view['role'] = value;
+      const mapped = value === undefined ? undefined : ARIA_ROLES[value.trim().toLowerCase()];
+      if (mapped !== undefined) {
+        view['accessibilityRole'] = mapped;
+        if (mapped !== 'none' && mapped !== 'header') view['accessible'] = true;
+      }
       view._onCssStateChange?.();
       return;
     }

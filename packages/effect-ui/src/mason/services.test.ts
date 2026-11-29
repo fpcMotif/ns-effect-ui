@@ -97,7 +97,8 @@ describe('makeNativeMediaQueries', () => {
     expect(mq.matches('(prefers-color-scheme: light)')).toBe(true);
     expect(mq.matches('(orientation: portrait)')).toBe(true);
     expect(mq.matches('(orientation: landscape)')).toBe(false);
-    expect(mq.matches('(hover: hover)')).toBeUndefined();
+    expect(mq.matches('(hover: hover)')).toBe(false);
+    expect(mq.matches('(scripting: enabled)')).toBeUndefined();
   });
 
   it('notifies listeners on orientation and appearance changes', () => {

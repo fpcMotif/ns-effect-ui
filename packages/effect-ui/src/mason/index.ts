@@ -13,6 +13,6 @@ export {
   type MasonNode,
   type MasonTextNode,
 } from './elements.js';
-export { createDialogPresenter, type DialogPresenter } from './dialog.js';
+export { createDialogPresenter, type DialogMode, type DialogPresenter } from './dialog.js';
 export { applyAttr, applyNonControlledProp, parseInlineStyle } from './styles.js';
 export { ensureRuntimeGlobals } from './services.js';

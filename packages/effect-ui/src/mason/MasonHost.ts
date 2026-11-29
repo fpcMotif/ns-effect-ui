@@ -21,15 +21,17 @@
 import type * as Component from '@effect/ui/Component';
 import { Html, HtmlSubscription } from '@effect/ui/html';
 import * as Renderer from '@effect/ui/Renderer';
+import * as Router from '@effect/ui/Router';
 import type * as View from '@effect/ui/View';
-import { Application, Frame, Page, type View as NSView } from '@nativescript/core';
+import { Application, Frame, Page, Utils, type View as NSView } from '@nativescript/core';
 import { Scroll, View as MasonView } from '@triniwiz/nativescript-masonkit';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import * as Option from 'effect/Option';
 import type * as AsyncResult from 'effect/reactivity/AsyncResult';
 import type * as Scope from 'effect/Scope';
-import { createDialogPresenter, type DialogPresenter } from './dialog.js';
+import { createDialogPresenter, type DialogMode, type DialogPresenter } from './dialog.js';
 import {
   createContainerNode,
   createMasonElement,
@@ -42,6 +44,7 @@ import {
   type MasonNode,
 } from './elements.js';
 import { createEventController, type EventController } from './events.js';
+import { syncNativeInput } from './input-native.js';
 import {
   ensureRuntimeGlobals,
   makeNativeAnimationFrames,
@@ -49,7 +52,7 @@ import {
   makeNativeHtmlHost,
   makeNativeMediaQueries,
 } from './services.js';
-import { applyAttr, applyNonControlledProp } from './styles.js';
+import { applyAttr, applyNonControlledProp, initAccessibility, setPopoverOpenState } from './styles.js';
 
 /**
  * Passes when a root renders HTML or is host-neutral, matching `BrowserHost.HtmlRoot`.
@@ -69,6 +72,32 @@ export interface MakeHostOptions {
   readonly dialogPresenter?: DialogPresenter | undefined;
   /** Called whenever the folded document `<title>` changes. */
   readonly onTitle?: ((title: string) => void) | undefined;
+  /**
+   * Run `onMount` work (`Mount.make` / `Mount.makeStream`). Defaults to `false`:
+   * `@effect/ui-kit`'s mounts (Dialog/Drawer focus handling, swipe, ScrollArea
+   * and Toast tracking) need a browser DOM and fail their component on native
+   * views. Enable it for host-neutral mounts such as `NativeMotion.track`
+   * when the tree renders no ui-kit components that mount.
+   */
+  readonly runsMounts?: boolean | undefined;
+  /**
+   * Rewrites URL attributes (`src`, `poster`) before they reach the native
+   * view. Natively there is no document origin, so root-relative URLs such as
+   * `/media/photo.jpg` need a base. Takes precedence over `assetBaseUrl`.
+   */
+  readonly resolveUrl?: ((url: string, context: { readonly tag: string; readonly attribute: string }) => string) | undefined;
+  /**
+   * Base that relative and root-relative `src` / `poster` URLs resolve
+   * against, e.g. `https://cdn.example.com` or `~/assets` (an app folder).
+   */
+  readonly assetBaseUrl?: string | undefined;
+  /**
+   * Called when an `<a href>` is tapped and no click handler prevented it.
+   * Return `true` when handled. Without it, hrefs the mounted `Router` parses
+   * navigate that Router, and absolute `http(s):`, `mailto:` and `tel:` URLs
+   * open with the system handler.
+   */
+  readonly onNavigate?: ((href: string) => boolean | void) | undefined;
 }
 
 export interface MountOptions<V extends View.Elements, RF = never, Events = unknown> {
@@ -108,6 +137,47 @@ export const controlledProps: ReadonlySet<string> = new Set([
   'popoverOpen',
 ]);
 
+const INPUT_TRAIT_ATTRS: ReadonlySet<string> = new Set([
+  'type',
+  'inputmode',
+  'autocapitalize',
+  'autocorrect',
+  'spellcheck',
+  'enterkeyhint',
+  'autocomplete',
+]);
+
+
+const dialogModeOf = (name: string, value: unknown): DialogMode => {
+  if (!value) return false;
+  if (name === 'popoverOpen') return 'popover';
+  return value === 'modal' ? 'modal' : true;
+};
+
+interface HostInternals {
+  /** Router-backed link navigation, supplied when a `Router` is in context. */
+  readonly navigate?: ((href: string) => boolean) | undefined;
+}
+
+/**
+ * Builds link navigation over the `Router` in context, if any, mirroring
+ * `BrowserRouter`: only hrefs the routes parse are followed.
+ */
+const routerNavigation: Effect.Effect<HostInternals> = Effect.map(
+  Effect.serviceOption(Router.Router),
+  (router): HostInternals =>
+    Option.isNone(router)
+      ? {}
+      : {
+          navigate: (href) => {
+            const r = router.value;
+            if (Option.isNone(r.routes.parse(href) as Option.Option<unknown>)) return false;
+            Effect.runFork(r.navigate(href));
+            return true;
+          },
+        },
+);
+
 type MasonParentView = NSView & {
   insertBefore?: (child: unknown, ref: unknown) => void;
   addChild?: (child: unknown) => void;
@@ -121,6 +191,7 @@ type MasonParentView = NSView & {
  */
 export function makeHost(
   options?: MakeHostOptions | undefined,
+  internal?: HostInternals | undefined,
 ): Renderer.Host<MasonNode> & {
   readonly eventController: EventController;
   readonly dispose: () => void;
@@ -130,7 +201,7 @@ export function makeHost(
   const parents = new WeakMap<MasonNode, MasonNode>();
   const childrenMap = new WeakMap<MasonNode, Array<MasonNode>>();
   const wantedControlled = new WeakMap<NSView, Map<string, unknown>>();
-  const pendingDialogs = new Map<NSView, 'modal' | boolean>();
+  const pendingDialogs = new Map<NSView, DialogMode>();
   const activeDialogs = new Set<NSView>();
   const pendingReverts = new Set<NSView>();
   let revertScheduled = false;
@@ -197,11 +268,16 @@ export function makeHost(
       }
       return true;
     }
-    if (name === 'open') {
+    if (name === 'open' || name === 'popoverOpen') {
       if (getTagName(view) === 'dialog') {
-        const mode: 'modal' | boolean = value === 'modal' ? 'modal' : Boolean(value);
-        pendingDialogs.set(view, mode);
+        pendingDialogs.set(view, dialogModeOf(name, value));
         return false;
+      }
+      if (name === 'popoverOpen') {
+        const next = Boolean(value);
+        if (anyView['popoverOpen'] === next) return false;
+        setPopoverOpenState(view, next);
+        return true;
       }
       const next = Boolean(value);
       if (Boolean(anyView['open']) === next) return false;
@@ -274,6 +350,7 @@ export function makeHost(
   };
 
   const closeDialogsInSubtree = (node: MasonNode): void => {
+    if (isViewNode(node)) accessibleControls.delete(node);
     if (isViewNode(node) && activeDialogs.has(node)) {
       activeDialogs.delete(node);
       pendingDialogs.delete(node);
@@ -282,6 +359,49 @@ export function makeHost(
     for (const child of getChildren(node)) {
       closeDialogsInSubtree(child);
     }
+  };
+
+  /**
+   * An accessibility element hides its descendants from VoiceOver/TalkBack, so
+   * buttons and links without `aria-label` get their text content as label.
+   */
+  const accessibleControls = new Set<NSView>();
+  const textOf = (node: MasonNode): string => {
+    if (isTextNode(node)) return node.data;
+    let out = '';
+    for (const child of getChildren(node)) out += textOf(child);
+    return out;
+  };
+  const refreshAccessibilityLabels = (): void => {
+    for (const view of accessibleControls) {
+      const anyView = view as unknown as Record<string, unknown>;
+      if (anyView['aria-label'] != null) continue;
+      const label = textOf(view).replace(/\s+/g, ' ').trim();
+      if (anyView['accessibilityLabel'] !== label) anyView['accessibilityLabel'] = label;
+    }
+  };
+
+  const resolveAssetUrl = (url: string, tag: string, attribute: string): string => {
+    if (options?.resolveUrl) return options.resolveUrl(url, { tag, attribute });
+    const base = options?.assetBaseUrl;
+    if (!base || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith('~') || url.startsWith('//')) {
+      return url;
+    }
+    const trimmedBase = base.endsWith('/') ? base.slice(0, -1) : base;
+    return url.startsWith('/') ? `${trimmedBase}${url}` : `${trimmedBase}/${url}`;
+  };
+
+  const followLink = (href: string): boolean => {
+    if (options?.onNavigate) return options.onNavigate(href) === true;
+    if (internal?.navigate?.(href) === true) return true;
+    if (/^(https?:|mailto:|tel:|sms:)/i.test(href)) {
+      try {
+        return Utils.openUrl(href);
+      } catch {
+        return false;
+      }
+    }
+    return false;
   };
 
   const detachLogical = (node: MasonNode): void => {
@@ -301,8 +421,14 @@ export function makeHost(
       const view = options?.createElement
         ? options.createElement(tag)
         : createMasonElement(tag, options?.elements);
-      if (getTagName(view) === 'button') {
+      const tagName = getTagName(view);
+      if (tagName !== undefined && initAccessibility(view, tagName)) {
+        accessibleControls.add(view);
+      }
+      if (tagName === 'button') {
         events.wireSubmitTrigger(view);
+      } else if (tagName === 'a') {
+        events.wireAnchorTrigger(view, followLink);
       }
       return view;
     },
@@ -327,7 +453,24 @@ export function makeHost(
 
     setAttr(node, name, value, previous) {
       if (!isViewNode(node)) return;
+      const lower = name.toLowerCase();
+      if (lower === 'open' && getTagName(node) === 'dialog') {
+        const wanted = wantedControlled.get(node);
+        if (!wanted?.has('open') && !wanted?.has('popoverOpen')) {
+          pendingDialogs.set(node, value !== undefined);
+        }
+        (node as unknown as Record<string, unknown>)['open'] = value;
+        return;
+      }
+      if ((lower === 'src' || lower === 'poster') && value) {
+        applyAttr(node, name, resolveAssetUrl(value, getTagName(node) ?? '', lower), previous);
+        return;
+      }
       applyAttr(node, name, value, previous);
+      if (INPUT_TRAIT_ATTRS.has(lower)) {
+        const inputTag = getTagName(node);
+        if (inputTag === 'input' || inputTag === 'textarea') syncNativeInput(node, inputTag);
+      }
     },
 
     setProp(node, name, value) {
@@ -340,8 +483,10 @@ export function makeHost(
         let wanted = wantedControlled.get(node);
         if (value === undefined) {
           wanted?.delete(name);
-          if (name === 'open' && getTagName(node) === 'dialog') {
+          if ((name === 'open' || name === 'popoverOpen') && getTagName(node) === 'dialog') {
             pendingDialogs.set(node, false);
+          } else if (name === 'popoverOpen') {
+            setPopoverOpenState(node, false);
           }
         } else {
           if (wanted === undefined) {
@@ -406,12 +551,13 @@ export function makeHost(
 
     elements: [Html.name],
     controlled: controlledProps,
-    runsMounts: true,
+    runsMounts: options?.runsMounts ?? false,
 
     commit() {
+      refreshAccessibilityLabels();
       if (pendingDialogs.size === 0) return;
       for (const [dialog, desired] of pendingDialogs) {
-        const wantOpen = desired === 'modal' || desired === true;
+        const wantOpen = desired !== false;
         if (wantOpen) activeDialogs.add(dialog);
         else activeDialogs.delete(dialog);
 
@@ -464,7 +610,7 @@ export const layer = (
 ): Layer.Layer<Renderer.Renderer | Html.Host> =>
   Layer.effectContext(
     Effect.gen(function* () {
-      const host = makeHost(options);
+      const host = makeHost(options, yield* routerNavigation);
       yield* Effect.addFinalizer(() => Effect.sync(host.dispose));
       return makeHostContext(host);
     }),
@@ -495,7 +641,7 @@ export const mountEffect = <
   Exclude<R | RF | RP, Html.Host> | Scope.Scope
 > =>
   Effect.gen(function* () {
-    const host = makeHost(options?.host);
+    const host = makeHost(options?.host, yield* routerNavigation);
     yield* Effect.addFinalizer(() => Effect.sync(host.dispose));
     return yield* Effect.provideContext(
       Renderer.mount(component as any, props as any, container, {

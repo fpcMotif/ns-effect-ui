@@ -3,7 +3,7 @@
  * `MasonHost` in Node (Vitest) without an iOS/Android runtime.
  */
 import type { View as NSView } from '@nativescript/core';
-import type { DialogPresenter } from '../mason/dialog.js';
+import type { DialogMode, DialogPresenter } from '../mason/dialog.js';
 import { setTagName } from '../mason/elements.js';
 
 type Listener = (event?: Record<string, unknown>) => void;
@@ -129,7 +129,7 @@ export function createMockMasonView(tag: string): MockMasonView {
 
 export interface MockDialogRecord {
   readonly dialog: MockMasonView;
-  readonly mode: 'modal' | boolean;
+  readonly mode: DialogMode;
   readonly onCancel: () => void;
   readonly onClose: () => void;
 }
@@ -143,7 +143,7 @@ export function createMockDialogPresenter(): {
   const presenter: DialogPresenter = {
     sync(dialog, desired, callbacks) {
       const mock = dialog as unknown as MockMasonView;
-      const wantOpen = desired === 'modal' || desired === true;
+      const wantOpen = desired !== false;
       if (wantOpen) {
         openDialogs.set(mock, {
           dialog: mock,

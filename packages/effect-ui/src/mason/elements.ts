@@ -45,7 +45,6 @@ import {
   Main,
   Mark,
   Nav,
-  Ol,
   Output,
   P,
   Picture,
@@ -63,7 +62,6 @@ import {
   TextArea,
   Time,
   U,
-  Ul,
   Var,
 } from '@triniwiz/nativescript-masonkit';
 
@@ -157,7 +155,11 @@ function makeBlockElement(tag: string): ElementConstructor {
   return MasonBlockElement as unknown as ElementConstructor;
 }
 
+// MasonKit's package entry exports `Ul`/`Ol` as its native recycling list,
+// which drops children inserted as views, so lists are plain blocks here.
 const BLOCK_OVERRIDE_TAGS = [
+  'ul',
+  'ol',
   'button',
   'a',
   'li',
@@ -204,8 +206,6 @@ const buildDefaultRegistry = (): Record<string, ElementConstructor> => {
     main: Main as unknown as ElementConstructor,
     nav: Nav as unknown as ElementConstructor,
     aside: Aside as unknown as ElementConstructor,
-    ul: Ul as unknown as ElementConstructor,
-    ol: Ol as unknown as ElementConstructor,
     figure: Figure as unknown as ElementConstructor,
     figcaption: Figcaption as unknown as ElementConstructor,
     address: Address as unknown as ElementConstructor,
@@ -272,6 +272,17 @@ export const getDefaultElementRegistry = (): Readonly<Record<string, ElementCons
   return cachedRegistry;
 };
 
+const customElementClasses = new Map<string, ElementConstructor>();
+
+const customElementClass = (tag: string): ElementConstructor => {
+  let ctor = customElementClasses.get(tag);
+  if (ctor === undefined) {
+    ctor = makeBlockElement(tag);
+    customElementClasses.set(tag, ctor);
+  }
+  return ctor;
+};
+
 const tagNames = new WeakMap<object, string>();
 
 export const getTagName = (node: MasonNode): string | undefined => {
@@ -297,7 +308,7 @@ export function createMasonElement(
     overrides?.[normalized] ??
     overrides?.[tag] ??
     getDefaultElementRegistry()[normalized] ??
-    makeBlockElement(normalized);
+    customElementClass(normalized);
   const view = new Ctor();
   setTagName(view, normalized);
 
