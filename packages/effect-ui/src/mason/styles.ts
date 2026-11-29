@@ -15,7 +15,11 @@ type MutableView = Record<string, unknown> & {
   _onCssStateChange?: () => void;
 };
 
-const hiddenDisplayCache = new WeakMap<MutableView, unknown>();
+/**
+ * NativeScript resets a style property to its stylesheet/default value only
+ * for these sentinels; assigning `undefined` leaves the old value in place.
+ */
+const UNSET = 'unset';
 
 const kebabToCamel = (name: string): string =>
   name.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
@@ -62,6 +66,30 @@ function normalizeInlineStyleValue(prop: string, value: string): unknown {
   return trimmed;
 }
 
+const inlineStyles = new WeakMap<object, string>();
+
+/**
+ * Clears `props` (camelCase style keys) set from code and re-applies whatever
+ * the element's current inline `style` attribute declares for them, so
+ * stylesheet values show through again.
+ */
+export function restoreInlineProperties(rawView: NSView, props: ReadonlyArray<string>): void {
+  const view = rawView as unknown as MutableView;
+  const style = view.style;
+  if (!style) return;
+  const declared = parseInlineStyle(inlineStyles.get(view) ?? '');
+  const byKey = new Map<string, [string, string]>();
+  for (const [prop, val] of declared) byKey.set(kebabToCamel(prop), [prop, val]);
+  for (const key of props) {
+    try {
+      const decl = byKey.get(key);
+      style[key] = decl ? normalizeInlineStyleValue(decl[0], decl[1]) : UNSET;
+    } catch {
+      // Ignore unsupported properties.
+    }
+  }
+}
+
 function applyInlineStyle(
   view: MutableView,
   value: string | undefined,
@@ -69,6 +97,8 @@ function applyInlineStyle(
 ): void {
   const style = view.style;
   if (!style) return;
+  if (value) inlineStyles.set(view, value);
+  else inlineStyles.delete(view);
 
   const prevMap = previous ? parseInlineStyle(previous) : undefined;
   const nextMap = value ? parseInlineStyle(value) : undefined;
@@ -81,7 +111,7 @@ function applyInlineStyle(
           if (prop.startsWith('--') && typeof style['setProperty'] === 'function') {
             (style['setProperty'] as (k: string, v: unknown) => void)(prop, '');
           } else {
-            style[key] = undefined;
+            style[key] = UNSET;
           }
         } catch {
           // Ignore unsupported inline property resets.
@@ -124,9 +154,6 @@ const hiddenViews = new WeakSet<MutableView>();
 function applyVisibility(view: MutableView): void {
   const style = view.style;
   if (hiddenViews.has(view) || closedPopovers.has(view)) {
-    if (style && !hiddenDisplayCache.has(view)) {
-      hiddenDisplayCache.set(view, style['display']);
-    }
     view.visibility = 'collapse';
     if (style) {
       try {
@@ -135,17 +162,9 @@ function applyVisibility(view: MutableView): void {
         // Core views without MasonKit display rely on visibility: collapse.
       }
     }
-  } else {
+  } else if (view.visibility === 'collapse') {
     view.visibility = 'visible';
-    if (style && hiddenDisplayCache.has(view)) {
-      const prev = hiddenDisplayCache.get(view);
-      hiddenDisplayCache.delete(view);
-      try {
-        style['display'] = prev ?? 'flex';
-      } catch {
-        // Ignore on core views.
-      }
-    }
+    restoreInlineProperties(view as unknown as NSView, ['display']);
   }
 }
 

@@ -36,6 +36,7 @@ import {
   createTopLayerDialogPresenter,
   type DialogMode,
   type DialogPresenter,
+  type SafeAreaInsets,
 } from './dialog.js';
 import {
   createContainerNode,
@@ -708,6 +709,7 @@ export function run<
     MasonView.preflight = true;
   }
 
+  let safeAreaOf: (() => SafeAreaInsets) | undefined;
   const mountInto = (container: NSView, page?: Page, topLayer?: NSView): void => {
     const onTitle = (title: string) => {
       if (page?.actionBar) {
@@ -722,7 +724,11 @@ export function run<
         ...options?.host,
         dialogPresenter:
           options?.host?.dialogPresenter ??
-          (topLayer ? createTopLayerDialogPresenter(topLayer) : undefined),
+          (topLayer
+            ? createTopLayerDialogPresenter(topLayer, undefined, {
+                safeAreaInsets: () => safeAreaOf?.() ?? { top: 0, right: 0, bottom: 0, left: 0 },
+              })
+            : undefined),
         onTitle,
       },
     });
@@ -741,10 +747,8 @@ export function run<
       }
 
       // `<dialog>` renders in a second MasonKit root above the Frame (the
-      // browser's top layer). MasonKit offsets `position: fixed` boxes by their
-      // root's window origin a second time, so this root starts at the window
-      // origin (under the status bar) and stops above the bottom safe area,
-      // keeping bottom-anchored sheets clear of the home indicator.
+      // browser's top layer), covering the whole window; the presenter keeps
+      // dialog content inside the safe area.
       const topLayer = new Scroll() as unknown as NSView;
       topLayer.className = 'mason-top-layer';
       const topLayerStyle = topLayer.style as unknown as Record<string, unknown>;
@@ -781,11 +785,11 @@ export function run<
       (appRoot as unknown as Record<string, unknown>)['iosOverflowSafeArea'] = true;
       appRoot.addChild(frame);
       appRoot.addChild(topLayer);
-      appRoot.on('layoutChanged', () => {
-        const insets = appRoot.getSafeAreaInsets();
-        const bottom = Utils.layout.toDeviceIndependentPixels(insets.bottom);
-        if (topLayer.marginBottom !== bottom) topLayer.marginBottom = bottom;
-      });
+      safeAreaOf = () => {
+        const px = appRoot.getSafeAreaInsets();
+        const dip = (n: number) => Utils.layout.toDeviceIndependentPixels(n);
+        return { top: dip(px.top), right: dip(px.right), bottom: dip(px.bottom), left: dip(px.left) };
+      };
       return appRoot;
     },
   });

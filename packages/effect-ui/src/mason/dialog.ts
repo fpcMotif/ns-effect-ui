@@ -14,6 +14,7 @@ import {
   configureIOSSheetController,
   parseSheetOptionsFromAttributes,
 } from '../sheet/index.js';
+import { restoreInlineProperties } from './styles.js';
 
 const IOS_OVER_FULL_SCREEN = 5;
 const IOS_PAGE_SHEET = 1;
@@ -244,10 +245,32 @@ export function createDialogPresenter(): DialogPresenter {
  * MasonKit hit-testing and CSS scope as the page. `layer` is collapsed while
  * no dialog is open. Sheets (`data-presentation="sheet"`) use `fallback`.
  */
+export interface TopLayerOptions {
+  /** Window safe-area insets in DIPs; dialog content is kept inside them. */
+  readonly safeAreaInsets?: (() => SafeAreaInsets) | undefined;
+}
+
+export interface SafeAreaInsets {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+const NO_INSETS: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
 export function createTopLayerDialogPresenter(
   layer: NSView,
   fallback: DialogPresenter = createDialogPresenter(),
+  options?: TopLayerOptions,
 ): DialogPresenter {
+  const insetsNow = (): SafeAreaInsets => {
+    try {
+      return options?.safeAreaInsets?.() ?? NO_INSETS;
+    } catch {
+      return NO_INSETS;
+    }
+  };
   interface Shown {
     readonly wrapper: NSView;
     readonly onCancel: () => void;
@@ -283,33 +306,26 @@ export function createTopLayerDialogPresenter(
 
   /**
    * `@effect/ui-kit` resets a portal `<dialog>` to a zero-size fixed box whose
-   * fixed-position children cover the viewport; give it the layer's size so
+   * fixed-position children cover the viewport; give it the safe viewport so
    * those children have a box to fill and receive taps.
    */
-  const fillIfCollapsed = (dialog: NSView, popover: boolean): (() => void) | undefined => {
+  const fillIfCollapsed = (dialog: NSView, popover: boolean, insets: SafeAreaInsets): (() => void) | undefined => {
     const style = dialog.style as unknown as Record<string, unknown>;
     const zero = (v: unknown) => v === 0 || v === '0' || v === '0px' || (typeof v === 'object' && v !== null && (v as { value?: number }).value === 0);
     if (!popover && !zero(style['width']) && !zero(style['height'])) return undefined;
-    const keys = ['position', 'left', 'top', 'width', 'height'] as const;
-    const saved = keys.map((k) => [k, style[k]] as const);
+    const keys = ['position', 'left', 'top', 'right', 'bottom', 'width', 'height'] as const;
     try {
       style['position'] = 'absolute';
-      style['left'] = 0;
-      style['top'] = 0;
-      style['width'] = '100%';
-      style['height'] = '100%';
+      style['left'] = insets.left;
+      style['top'] = insets.top;
+      style['right'] = insets.right;
+      style['bottom'] = insets.bottom;
+      style['width'] = 'auto';
+      style['height'] = 'auto';
     } catch {
       return undefined;
     }
-    return () => {
-      for (const [k, v] of saved) {
-        try {
-          style[k] = v;
-        } catch {
-          // Ignore.
-        }
-      }
-    };
+    return () => restoreInlineProperties(dialog, keys);
   };
 
   const close = (dialog: NSView): boolean => {
@@ -361,7 +377,13 @@ export function createTopLayerDialogPresenter(
       ws['alignItems'] = popover ? 'stretch' : 'center';
       ws['justifyContent'] = popover ? 'flex-start' : 'center';
       ws['backgroundColor'] = modal ? 'rgba(0, 0, 0, 0.52)' : 'transparent';
-      if (!popover) ws['padding'] = 20;
+      const insets = insetsNow();
+      if (!popover) {
+        ws['paddingTop'] = 20 + insets.top;
+        ws['paddingRight'] = 20 + insets.right;
+        ws['paddingBottom'] = 20 + insets.bottom;
+        ws['paddingLeft'] = 20 + insets.left;
+      }
 
       if (!clickGuarded.has(dialog)) {
         clickGuarded.add(dialog);
@@ -376,7 +398,7 @@ export function createTopLayerDialogPresenter(
         wrapper.on('click', () => callbacks.onCancel());
       }
 
-      const restoreStyle = fillIfCollapsed(dialog, popover);
+      const restoreStyle = fillIfCollapsed(dialog, popover, insets);
       (wrapper as unknown as { addChild: (c: NSView) => void }).addChild(dialog);
       layerAsParent.addChild(wrapper);
       shown.set(dialog, { wrapper, onCancel: callbacks.onCancel, modal, restoreStyle });

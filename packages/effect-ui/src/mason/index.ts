@@ -18,6 +18,8 @@ export {
   createTopLayerDialogPresenter,
   type DialogMode,
   type DialogPresenter,
+  type SafeAreaInsets,
+  type TopLayerOptions,
 } from './dialog.js';
 export { applyAttr, applyNonControlledProp, parseInlineStyle } from './styles.js';
 export { ensureRuntimeGlobals } from './services.js';

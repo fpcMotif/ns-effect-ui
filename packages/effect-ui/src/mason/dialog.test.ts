@@ -62,6 +62,7 @@ describe('createTopLayerDialogPresenter', () => {
     const wrapper = layer.nativeChildren[0] as MockMasonView;
     expect(wrapper.nativeChildren).toEqual([dialog]);
     expect(wrapper.style['backgroundColor']).toBe('rgba(0, 0, 0, 0.52)');
+    expect(wrapper.style['paddingTop']).toBe(20);
 
     wrapper.emit('click');
     expect(onCancel).toHaveBeenCalledTimes(1);
@@ -73,7 +74,9 @@ describe('createTopLayerDialogPresenter', () => {
 
   it('shows a popover dialog without a scrim, fills a collapsed portal box, and restores it on close', () => {
     const layer = createMockMasonView('scroll');
-    const presenter = createTopLayerDialogPresenter(asView(layer), recordingFallback().presenter);
+    const presenter = createTopLayerDialogPresenter(asView(layer), recordingFallback().presenter, {
+      safeAreaInsets: () => ({ top: 62, right: 0, bottom: 34, left: 0 }),
+    });
     const dialog = createMockMasonView('dialog');
     dialog.style['width'] = 0;
     dialog.style['height'] = 0;
@@ -82,13 +85,12 @@ describe('createTopLayerDialogPresenter', () => {
     presenter.sync(asView(dialog), 'popover', { onCancel: vi.fn(), onClose: vi.fn() });
     const wrapper = layer.nativeChildren[0] as MockMasonView;
     expect(wrapper.style['backgroundColor']).toBe('transparent');
-    expect(dialog.style['width']).toBe('100%');
-    expect(dialog.style['height']).toBe('100%');
+    expect(dialog.style).toMatchObject({ top: 62, bottom: 34, left: 0, right: 0, width: 'auto', height: 'auto' });
 
     wrapper.emit('click');
     presenter.dispose(asView(dialog));
-    expect(dialog.style['width']).toBe(0);
-    expect(dialog.style['height']).toBe(0);
+    expect(dialog.style['width']).toBe('unset');
+    expect(dialog.style['height']).toBe('unset');
   });
 
   it('hands sheets to the fallback presenter', () => {
