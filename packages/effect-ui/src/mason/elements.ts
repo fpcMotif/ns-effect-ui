@@ -9,6 +9,7 @@
  */
 import { CSSType, type View as NSView } from '@nativescript/core';
 import {
+  A,
   Abbr,
   Address,
   Article,
@@ -149,6 +150,20 @@ export function createContainerNode(): MasonContainer {
 
 // Block-backed subclasses preserve each tag's CSS type selector while allowing
 // full Flexbox/Grid layout and mixed element + text children.
+/**
+ * `<a>` is MasonKit's inline, natively clickable `A`, so a link inside a `<p>`
+ * flows with its text and receives taps. MasonHost follows hrefs itself
+ * (Router-aware, after the element's own click handler), so `A`'s built-in
+ * `Utils.openUrl` follow is disabled.
+ */
+class MasonAnchor extends (A as unknown as new () => NSView & { followHref: () => void }) {
+  constructor() {
+    super();
+    this.followHref = () => {};
+  }
+}
+CSSType('a')(MasonAnchor);
+
 function makeBlockElement(tag: string): ElementConstructor {
   class MasonBlockElement extends Div {}
   CSSType(tag)(MasonBlockElement);
@@ -161,7 +176,6 @@ const BLOCK_OVERRIDE_TAGS = [
   'ul',
   'ol',
   'button',
-  'a',
   'li',
   'kbd',
   'label',
@@ -250,6 +264,8 @@ const buildDefaultRegistry = (): Record<string, ElementConstructor> => {
     output: Output as unknown as ElementConstructor,
     bdi: Bdi as unknown as ElementConstructor,
     bdo: Bdo as unknown as ElementConstructor,
+
+    a: MasonAnchor as unknown as ElementConstructor,
 
     // Replaced / interactive controls
     img: Img as unknown as ElementConstructor,

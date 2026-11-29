@@ -30,6 +30,7 @@ vi.mock('@triniwiz/nativescript-masonkit', () => ({
     }
   },
   View: class {},
+  A: class {},
 }));
 
 import type { View as NSView } from '@nativescript/core';

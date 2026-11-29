@@ -21,7 +21,7 @@ vi.mock('@nativescript/core', () => ({
 vi.mock('@triniwiz/nativescript-masonkit', () => {
   class StubView {}
   const names = [
-    'Abbr', 'Address', 'Article', 'Aside', 'B', 'Bdi', 'Bdo', 'Blockquote', 'Br',
+    'A', 'Abbr', 'Address', 'Article', 'Aside', 'B', 'Bdi', 'Bdo', 'Blockquote', 'Br',
     'Cite', 'Code', 'Dd', 'Del', 'Details', 'Dfn', 'Div', 'Dl', 'Dt', 'Em',
     'Fieldset', 'Figcaption', 'Figure', 'Footer', 'Form', 'Header', 'Hgroup', 'Hr',
     'I', 'Img', 'Input', 'Ins', 'Legend', 'Link', 'Main', 'Mark', 'Nav', 'Ol',
