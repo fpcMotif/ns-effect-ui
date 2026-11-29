@@ -40,6 +40,32 @@ MasonHost.run(App, {}, {
 });
 ```
 
+#### `MasonHost` options
+
+Pass these as `host` (in `MasonHost.run`, `mount`, or `mountEffect`):
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `runsMounts` | `false` | Run `onMount` work. `@effect/ui-kit`'s mounts (Dialog/Drawer focus handling, swipe, ScrollArea and Toast tracking) need a browser DOM and fail their component natively; enable this only for host-neutral mounts such as `NativeMotion.track`. |
+| `onNavigate` | — | Called for an `<a href>` tap no click handler prevented. Without it, hrefs the mounted `Router` parses navigate that Router, and `http(s):`, `mailto:` and `tel:` URLs open with the system handler. |
+| `resolveUrl` / `assetBaseUrl` | — | Rewrite `src` / `poster`; there is no document origin natively, so root-relative URLs such as `/media/photo.jpg` need a base (e.g. `https://cdn.example.com` or `~/assets`). |
+| `dialogPresenter` | top layer | `MasonHost.run` renders `<dialog>` in a MasonKit layer above the app (`createTopLayerDialogPresenter`); custom roots fall back to a native modal. `<dialog data-presentation="sheet">` always uses the native sheet. |
+
+`MasonHost.run` also dismisses the keyboard when the user taps outside a text field (`installTapToDismissKeyboard` for custom roots), and `ensureRuntimeGlobals()` installs a native-backed `Intl` / `toLocale*` polyfill on runtimes built without ICU.
+
+#### Tailwind v4 / PostCSS
+
+```ts
+// vite.config.mts
+import { masonPostcssPlugins } from '@nstudio/nativescript-effect-ui/postcss';
+
+export default defineConfig({
+  css: { postcss: { plugins: masonPostcssPlugins({ projectRoot: import.meta.dirname }) } },
+});
+```
+
+Runs Tailwind v4 and `@nativescript/tailwind` (loaded from your app), keeps the CSS MasonKit lays out, flattens nesting, converts `oklch()` / `color-mix()` to sRGB, keeps `@media` rules (Level 4 ranges become `min-`/`max-` queries), emits length line-heights with units, and rewrites `inline-flex`, `dvh`, `position: sticky` and `position: fixed` to forms MasonKit 1.0.0-beta.135 handles. Inline `style` attributes go through the same rewrites at runtime.
+
 ### macOS, Windows, and Linux Desktop (`MacosHost` / `WindowsHost` / `LinuxHost`)
 
 Mount the exact same `@effect/ui/html` components onto native AppKit, WinUI/WinRT, or GTK4 windows with zero WebViews or Electron:
@@ -64,6 +90,8 @@ await LinuxHost.run(App, {}, { title: 'Effect Pulse', width: 460, height: 820, l
 | --- | --- |
 | `@nstudio/nativescript-effect-ui` | Platform service contracts (`Haptics`, `DeviceInfo`, `AppLifecycle`, `Clipboard`) |
 | `@nstudio/nativescript-effect-ui/mason` | `MasonHost` for standard `@effect/ui/html` on iOS, Android, Windows, and Linux |
+| `@nstudio/nativescript-effect-ui/postcss` | Tailwind v4 + MasonKit PostCSS pipeline for Vite (Node) |
+| `@nstudio/nativescript-effect-ui/postcss/values` | Runtime-safe CSS value converters used by that pipeline and inline styles |
 | `@nstudio/nativescript-effect-ui/macos` | `MacosHost` and `MacosPlatformLayer` for native macOS AppKit |
 | `@nstudio/nativescript-effect-ui/windows` | `WindowsHost` and `WindowsPlatformLayer` for native Windows (WinUI 3 / WinRT) |
 | `@nstudio/nativescript-effect-ui/linux` | `LinuxHost` and `LinuxPlatformLayer` for native Linux (GTK4) |
