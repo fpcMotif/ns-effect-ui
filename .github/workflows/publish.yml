@@ -1,0 +1,192 @@
+name: Publish to npm (OIDC)
+
+# Publishes @nstudio/nativescript-effect-ui using npm Trusted Publishing (OIDC),
+# tags the release, and creates a GitHub Release from the matching CHANGELOG.md section.
+#
+# One-time setup on npmjs.com:
+#   Package Settings -> Trusted Publisher -> GitHub Actions:
+#     Organization or user: nstudio
+#     Repository:           ns-effect-ui
+#     Workflow filename:    publish.yml
+#     Environment name:     npm-publish
+#
+# Release flow:
+#   1. Bump "version" in packages/effect-ui/package.json and add a "## <version>" section
+#      to packages/effect-ui/CHANGELOG.md, then push to main.
+#   2. Run this workflow from main with dry_run enabled, then again with it disabled.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dist_tag:
+        description: 'npm dist-tag'
+        required: true
+        default: 'latest'
+        type: choice
+        options:
+          - latest
+          - next
+          - alpha
+      dry_run:
+        description: 'Check, build, and pack without publishing to npm or creating a GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_NAME: '@nstudio/nativescript-effect-ui'
+  PACKAGE_DIR: packages/effect-ui
+
+jobs:
+  publish:
+    name: ${{ inputs.dry_run && 'Pack (dry run)' || 'Publish to npm (OIDC) & Release' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.dry_run && 'npm-publish-dry-run' || 'npm-publish' }}
+    permissions:
+      contents: write # Required to create git tags and GitHub Releases
+      id-token: write # Required for npm Trusted Publishing (OIDC) & provenance
+    steps:
+      - name: Require main for a real publish
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Publishing is only allowed from main (got ${{ github.ref }}). Re-run with dry_run to test other refs."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+
+      - name: Update npm (required for OIDC trusted publishing)
+        run: npm install -g npm@^11.5.1
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Read version & release notes
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./${PACKAGE_DIR}/package.json').version")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Version: ${VERSION}"
+
+          # The section runs from "## <version>" to the next "## " heading.
+          awk -v v="$VERSION" '
+            /^## / { if (f) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { f = 1; next } }
+            f
+          ' "${PACKAGE_DIR}/CHANGELOG.md" > section.md
+          if ! grep -q '[^[:space:]]' section.md; then
+            echo "::error::${PACKAGE_DIR}/CHANGELOG.md has no '## ${VERSION}' section"
+            exit 1
+          fi
+          {
+            echo "## What's New in ${VERSION}"
+            cat section.md
+            echo "**npm:** https://www.npmjs.com/package/${PACKAGE_NAME}"
+            echo "**Changelog:** https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/${PACKAGE_DIR}/CHANGELOG.md"
+          } > release-notes.md
+
+      - name: Typecheck & test
+        run: |
+          pnpm check
+          pnpm test
+
+      - name: Pack tarball
+        id: pack
+        run: |
+          set -euo pipefail
+          mkdir -p packed
+          (cd "$PACKAGE_DIR" && pnpm pack --pack-destination "$GITHUB_WORKSPACE/packed")
+          TGZ=$(ls packed/*.tgz)
+          echo "tgz=./${TGZ}" >> "$GITHUB_OUTPUT"
+          ls -lh packed/
+          # npm publish does not apply publishConfig.exports; only pnpm pack rewrites them to dist.
+          tar -xzf "$TGZ" -O package/package.json | node -e "
+            const p = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const bad = Object.entries(p.exports).filter(([, v]) => typeof v !== 'object' || !String(v.import).startsWith('./dist/'));
+            if (p.version !== '${{ steps.meta.outputs.version }}') { console.error('version mismatch: ' + p.version); process.exit(1); }
+            if (bad.length) { console.error('exports not rewritten to dist: ' + bad.map(([k]) => k).join(', ')); process.exit(1); }
+            console.log('tarball exports OK (' + Object.keys(p.exports).length + ' entries)');
+          "
+
+      - name: Publish via npm OIDC Trusted Publishing
+        id: npm_publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          NPM_CONFIG_PROVENANCE: true
+          NODE_AUTH_TOKEN: ''
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN
+          rm -f ~/.npmrc || true
+          VERSION="${{ steps.meta.outputs.version }}"
+          if npm view "${PACKAGE_NAME}@${VERSION}" version >/dev/null 2>&1; then
+            echo "::notice::${PACKAGE_NAME}@${VERSION} is already published on npm — skipping publish"
+            STATUS=already-published
+          else
+            npm publish "${{ steps.pack.outputs.tgz }}" --access public --tag "${{ inputs.dist_tag }}"
+            STATUS=published
+          fi
+          echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+          echo "### ${PACKAGE_NAME}@${VERSION} (\`${{ inputs.dist_tag }}\`): ${STATUS}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tag & publish GitHub Release
+        if: ${{ !inputs.dry_run && steps.npm_publish.outputs.status != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          TAG_NAME="v${VERSION}"
+          TITLE="${PACKAGE_NAME} ${TAG_NAME}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
+            git tag -a "$TAG_NAME" -m "${PACKAGE_NAME}@${VERSION}"
+            git push origin "$TAG_NAME"
+          fi
+
+          FLAGS=()
+          if [[ "$VERSION" == *-* ]]; then
+            FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --title "$TITLE" --notes-file release-notes.md "${FLAGS[@]}"
+          else
+            gh release create "$TAG_NAME" --title "$TITLE" --notes-file release-notes.md --verify-tag "${FLAGS[@]}"
+          fi
+
+      - name: Dry-run summary & release notes preview
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "Dry run complete — checked, built and packed (nothing published):"
+          ls -lh packed/
+          echo
+          cat release-notes.md
+          {
+            echo "### Dry run: ${PACKAGE_NAME}@${{ steps.meta.outputs.version }} (\`${{ inputs.dist_tag }}\`)"
+            echo
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
