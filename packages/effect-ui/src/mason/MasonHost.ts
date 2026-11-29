@@ -50,7 +50,7 @@ import {
   type MasonNode,
 } from './elements.js';
 import { createEventController, type EventController } from './events.js';
-import { syncNativeInput } from './input-native.js';
+import { installTapToDismissKeyboard, syncNativeInput } from './input-native.js';
 import {
   ensureRuntimeGlobals,
   makeNativeAnimationFrames,
@@ -785,6 +785,9 @@ export function run<
       (appRoot as unknown as Record<string, unknown>)['iosOverflowSafeArea'] = true;
       appRoot.addChild(frame);
       appRoot.addChild(topLayer);
+      appRoot.once('loaded', () => {
+        installTapToDismissKeyboard(appRoot);
+      });
       safeAreaOf = () => {
         const px = appRoot.getSafeAreaInsets();
         const dip = (n: number) => Utils.layout.toDeviceIndependentPixels(n);

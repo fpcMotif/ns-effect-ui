@@ -260,3 +260,60 @@ export function dismissKeyboard(): void {
     // No app outside a running runtime.
   }
 }
+
+function isTextInputView(view: UIView | null | undefined): boolean {
+  let v: UIView | null | undefined = view;
+  for (let depth = 0; v && depth < 12; depth++) {
+    if (v instanceof UITextField || v instanceof UITextView) return true;
+    v = v.superview;
+  }
+  return false;
+}
+
+let DismissClass: (new () => NSObject) | undefined;
+
+function dismissClass(): new () => NSObject {
+  DismissClass ??= (NSObject as unknown as {
+    extend: (members: object, options: object) => new () => NSObject;
+  }).extend(
+    {
+      tapped() {
+        dismissKeyboard();
+      },
+      gestureRecognizerShouldReceiveTouch(_recognizer: UIGestureRecognizer, touch: UITouch) {
+        return !isTextInputView(touch.view);
+      },
+      gestureRecognizerShouldRecognizeSimultaneouslyWithGestureRecognizer() {
+        return true;
+      },
+    },
+    {
+      name: 'NSEffectUIDismissKeyboardTarget',
+      protocols: [UIGestureRecognizerDelegate],
+      exposedMethods: {
+        tapped: { returns: interop.types.void, params: [] },
+      },
+    },
+  );
+  return DismissClass;
+}
+
+/**
+ * Dismisses the software keyboard when the user taps anywhere in `view` that
+ * is not a text field, as tapping outside a focused field does in a browser.
+ * The recognizer never cancels touches and recognizes alongside MasonKit's,
+ * so taps still reach the element underneath. Returns an uninstaller.
+ */
+export function installTapToDismissKeyboard(view: NSView): () => void {
+  if (!isApple()) return () => {};
+  const native = (view as unknown as { nativeViewProtected?: UIView }).nativeViewProtected;
+  if (!native) return () => {};
+  const target = new (dismissClass())();
+  const recognizer = UITapGestureRecognizer.alloc().initWithTargetAction(target, 'tapped');
+  recognizer.cancelsTouchesInView = false;
+  recognizer.delegate = target as unknown as UIGestureRecognizerDelegate;
+  native.addGestureRecognizer(recognizer);
+  return () => {
+    native.removeGestureRecognizer(recognizer);
+  };
+}

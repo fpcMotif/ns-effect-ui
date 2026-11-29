@@ -23,3 +23,4 @@ export {
 } from './dialog.js';
 export { applyAttr, applyNonControlledProp, parseInlineStyle } from './styles.js';
 export { ensureRuntimeGlobals } from './services.js';
+export { dismissKeyboard, installTapToDismissKeyboard } from './input-native.js';
