@@ -17,6 +17,7 @@ vi.mock('@nativescript/core', () => ({
   Page: class {},
   Screen: { mainScreen: { widthDIPs: 390, heightDIPs: 844 } },
   Utils: { openUrl: vi.fn(() => true) },
+  Dialogs: { action: vi.fn(async () => 'Cancel') },
 }));
 
 vi.mock('@triniwiz/nativescript-masonkit', () => {
@@ -40,7 +41,7 @@ import { Route, Router, UiSchema } from '@effect/ui';
 import { Html } from '@effect/ui/html';
 import * as Mount from '@effect/ui/Mount';
 import * as Component from '@effect/ui/Component';
-import { Utils, type View as NSView } from '@nativescript/core';
+import { Dialogs, Utils, type View as NSView } from '@nativescript/core';
 import { Ol, Ul } from '@triniwiz/nativescript-masonkit';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
@@ -381,5 +382,58 @@ describe('element registry', () => {
     expect(registry['ul']).not.toBe(Ul);
     expect(registry['ol']).not.toBe(Ol);
     expect(registry['ul']).not.toBe(registry['ol']);
+  });
+});
+
+describe('<select>', () => {
+  const Msg = UiSchema.TaggedEnum({ RestChanged: { value: Schema.String } });
+
+  const Picker = Html.component({
+    name: 'Picker',
+    model: Schema.Struct({ rest: Schema.String }),
+    message: Msg,
+  }).make({
+    init: () => ({ rest: '90' }),
+    update: { RestChanged: ($, { value }) => $.evolve({ rest: value }) },
+    view: (h, model) =>
+      h.select
+        .id('rest')
+        .prop('value', model.rest)
+        .on('change', (e) => Msg.RestChanged({ value: e.value }))
+        .children(
+          h.option.attr('value', '60').children('1m 00s'),
+          h.option.attr('value', '90').children('1m 30s'),
+          h.option.attr('value', '120').children('2m 00s'),
+        ),
+  });
+
+  const labelOf = (select: MockMasonView): string =>
+    String(((select.nativeChildren[0] as MockMasonView).nativeChildren[0] as { data: string }).data);
+
+  it('shows the selected option, keeps options out of the native tree, and reports a picked option', async () => {
+    vi.mocked(Dialogs.action).mockResolvedValueOnce('2m 00s' as never);
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = createMockMasonView('scroll');
+          const mounted = yield* MasonHost.mountEffect(Picker, {}, root as unknown as NSView, {
+            host: { createElement: (tag) => createMockMasonView(tag) as unknown as NSView },
+          });
+          const select = byId(root, 'rest');
+          expect(select.nativeChildren).toHaveLength(1);
+          expect(labelOf(select)).toBe('1m 30s \u25BE');
+          expect(select['accessibilityLabel']).toBe('1m 30s');
+
+          select.emit('click');
+          yield* Effect.promise(flush);
+
+          expect(Dialogs.action).toHaveBeenCalledWith(
+            expect.objectContaining({ actions: ['1m 00s', '1m 30s', '2m 00s'] }),
+          );
+          expect(mounted.model()).toEqual({ rest: '120' });
+          expect(labelOf(select)).toBe('2m 00s \u25BE');
+        }),
+      ),
+    );
   });
 });

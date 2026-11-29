@@ -47,6 +47,8 @@ export interface EventController {
   ) => boolean;
   readonly requestFormSubmit: (node: NSView) => boolean;
   readonly setSuppressing: (on: boolean) => void;
+  /** Reports a value the host changed for the user (e.g. a picker choice) as `input` then `change`. */
+  readonly emitControlEdit: (node: NSView) => void;
   readonly isSuppressing: () => boolean;
 }
 
@@ -473,6 +475,13 @@ export function createEventController(
     requestFormSubmit,
     setSuppressing(on) {
       suppressing = on;
+    },
+    emitControlEdit(node) {
+      reportedValues.set(node, readInputState(node).value);
+      const payload = buildControlPayload(node, undefined);
+      const input = dispatchFrom(node, 'input', payload);
+      const change = dispatchFrom(node, 'change', payload);
+      onControlledEdit(node, input || change);
     },
     isSuppressing() {
       return suppressing;

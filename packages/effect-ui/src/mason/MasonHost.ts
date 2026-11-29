@@ -48,9 +48,11 @@ import {
   isTextNode,
   isViewNode,
   type MasonNode,
+  type MasonTextNode,
 } from './elements.js';
 import { createEventController, type EventController } from './events.js';
 import { installTapToDismissKeyboard, syncNativeInput } from './input-native.js';
+import { collectSelectOptions, presentSelectPicker, selectedIndex } from './select.js';
 import {
   ensureRuntimeGlobals,
   makeNativeAnimationFrames,
@@ -233,6 +235,13 @@ export function makeHost(
   const isPortalElement = (node: MasonNode): boolean =>
     isViewNode(node) && getTagName(node) === 'dialog';
 
+  /** Parents whose children exist only in the logical tree. */
+  const rendersChildrenItself = (parent: MasonNode): boolean => {
+    if (!isViewNode(parent)) return false;
+    const tag = getTagName(parent);
+    return tag === 'select' || tag === 'optgroup' || tag === 'datalist';
+  };
+
   const findNextNativeSibling = (
     siblings: ReadonlyArray<MasonNode>,
     fromIndex: number,
@@ -261,6 +270,7 @@ export function makeHost(
       } finally {
         events.setSuppressing(false);
       }
+      if (selectLabels.has(view)) refreshSelect(view);
       return true;
     }
     if (name === 'checked') {
@@ -330,7 +340,7 @@ export function makeHost(
   );
 
   const detachNative = (parent: MasonNode, child: MasonNode): void => {
-    if (isContainer(parent) || isPortalElement(child)) return;
+    if (isContainer(parent) || isPortalElement(child) || rendersChildrenItself(parent)) return;
     const p = parent as MasonParentView;
     try {
       if (typeof p.removeChild === 'function') {
@@ -346,7 +356,7 @@ export function makeHost(
     child: MasonNode,
     nativeRef: MasonNode | undefined,
   ): void => {
-    if (isContainer(parent) || isPortalElement(child)) return;
+    if (isContainer(parent) || isPortalElement(child) || rendersChildrenItself(parent)) return;
     const p = parent as MasonParentView;
     if (typeof p.insertBefore === 'function') {
       p.insertBefore(child, nativeRef ?? null);
@@ -356,7 +366,10 @@ export function makeHost(
   };
 
   const closeDialogsInSubtree = (node: MasonNode): void => {
-    if (isViewNode(node)) accessibleControls.delete(node);
+    if (isViewNode(node)) {
+      accessibleControls.delete(node);
+      selectLabels.delete(node);
+    }
     if (isViewNode(node) && activeDialogs.has(node)) {
       activeDialogs.delete(node);
       pendingDialogs.delete(node);
@@ -378,10 +391,59 @@ export function makeHost(
     for (const child of getChildren(node)) out += textOf(child);
     return out;
   };
+  const selectLabels = new Map<NSView, MasonTextNode>();
+  const selectTree = {
+    childrenOf: (node: MasonNode) => getChildren(node),
+    tagOf: (node: MasonNode) => getTagName(node),
+    textOf: (node: MasonNode) => textOf(node),
+    attrOf: (node: MasonNode, name: string) =>
+      isViewNode(node) ? (node as unknown as Record<string, unknown>)[name] : undefined,
+  };
+  const refreshSelect = (select: NSView): void => {
+    const label = selectLabels.get(select);
+    if (!label) return;
+    const opts = collectSelectOptions<MasonNode>(select, selectTree);
+    const index = selectedIndex(opts, (select as unknown as Record<string, unknown>)['value']);
+    const text = index >= 0 ? opts[index]!.label : '';
+    if (label.data !== `${text} \u25BE`) label.data = `${text} \u25BE`;
+    const anyView = select as unknown as Record<string, unknown>;
+    if (anyView['aria-label'] == null && anyView['accessibilityLabel'] !== text) {
+      anyView['accessibilityLabel'] = text;
+    }
+  };
+  const openSelect = (select: NSView): void => {
+    if ((select as unknown as Record<string, unknown>)['disabled'] !== undefined) return;
+    const opts = collectSelectOptions<MasonNode>(select, selectTree);
+    const title = (select as unknown as Record<string, unknown>)['aria-label'];
+    void presentSelectPicker(opts, typeof title === 'string' ? title : undefined).then((index) => {
+      if (index === undefined) return;
+      const anySelect = select as unknown as Record<string, unknown>;
+      if (anySelect['value'] === opts[index]!.value) return;
+      events.setSuppressing(true);
+      try {
+        anySelect['value'] = opts[index]!.value;
+      } finally {
+        events.setSuppressing(false);
+      }
+      refreshSelect(select);
+      events.emitControlEdit(select);
+    });
+  };
+  const initSelect = (select: NSView): void => {
+    const label = createTextNode('');
+    const labelView = options?.createElement
+      ? options.createElement('span')
+      : createMasonElement('span', options?.elements);
+    (labelView as MasonParentView).insertBefore?.(label, null);
+    (select as MasonParentView).insertBefore?.(labelView, null);
+    selectLabels.set(select, label);
+    if (typeof select.on === 'function') select.on('click', () => openSelect(select));
+  };
+
   const refreshAccessibilityLabels = (): void => {
     for (const view of accessibleControls) {
       const anyView = view as unknown as Record<string, unknown>;
-      if (anyView['aria-label'] != null) continue;
+      if (anyView['aria-label'] != null || selectLabels.has(view)) continue;
       const label = textOf(view).replace(/\s+/g, ' ').trim();
       if (anyView['accessibilityLabel'] !== label) anyView['accessibilityLabel'] = label;
     }
@@ -435,6 +497,8 @@ export function makeHost(
         events.wireSubmitTrigger(view);
       } else if (tagName === 'a') {
         events.wireAnchorTrigger(view, followLink);
+      } else if (tagName === 'select') {
+        initSelect(view);
       }
       return view;
     },
@@ -561,6 +625,7 @@ export function makeHost(
 
     commit() {
       refreshAccessibilityLabels();
+      for (const select of selectLabels.keys()) refreshSelect(select);
       if (pendingDialogs.size === 0) return;
       for (const [dialog, desired] of pendingDialogs) {
         const wantOpen = desired !== false;
