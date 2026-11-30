@@ -116,6 +116,36 @@ describe('<dialog> and popover state', () => {
   });
 });
 
+describe('<input type="hidden">', () => {
+  it('lays out no box while hidden and reappears when the type changes', () => {
+    const { host } = mockHost();
+    const input = host.createElement('input') as unknown as MockMasonView;
+    host.setAttr(input as never, 'type', 'hidden', undefined);
+    expect(input.visibility).toBe('collapse');
+    expect(input.style['display']).toBe('none');
+
+    host.setAttr(input as never, 'type', 'text', 'hidden');
+    expect(input.visibility).toBe('visible');
+    expect(input.style['display']).toBe('unset');
+  });
+
+  it('stays hidden by the hidden attribute after leaving type="hidden"', () => {
+    const { host } = mockHost();
+    const input = host.createElement('input') as unknown as MockMasonView;
+    host.setAttr(input as never, 'hidden', '', undefined);
+    host.setAttr(input as never, 'type', 'hidden', undefined);
+    host.setAttr(input as never, 'type', 'text', 'hidden');
+    expect(input.style['display']).toBe('none');
+  });
+
+  it('leaves non-input elements with type="hidden" alone', () => {
+    const { host } = mockHost();
+    const button = host.createElement('button') as unknown as MockMasonView;
+    host.setAttr(button as never, 'type', 'hidden', undefined);
+    expect(button.visibility).toBe('visible');
+  });
+});
+
 describe('mounts', () => {
   const Ran = Mount.make('TestMount', {}, () => Effect.sync(() => Component.noop));
 

@@ -248,6 +248,8 @@ export function createDialogPresenter(): DialogPresenter {
 export interface TopLayerOptions {
   /** Window safe-area insets in DIPs; dialog content is kept inside them. */
   readonly safeAreaInsets?: (() => SafeAreaInsets) | undefined;
+  /** Called when the layer starts or stops showing a dialog. */
+  readonly onActiveChange?: ((active: boolean) => void) | undefined;
 }
 
 export interface SafeAreaInsets {
@@ -295,6 +297,7 @@ export function createTopLayerDialogPresenter(
   const updateLayer = (): void => {
     const any = shown.size > 0;
     layer.visibility = any ? 'visible' : 'collapse';
+    options?.onActiveChange?.(any);
     const android = (Application as unknown as { android?: { on?: Function; off?: Function } }).android;
     try {
       if (any) android?.on?.('activityBackPressed', onBackPressed);

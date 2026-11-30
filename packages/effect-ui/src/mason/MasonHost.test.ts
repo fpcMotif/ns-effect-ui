@@ -315,4 +315,62 @@ describe('MasonHost (HTML-compatible NativeScript host)', () => {
       ),
     );
   });
+
+  it("renders no box for @effect/ui-kit Switch's hidden input and still submits its value", async () => {
+    const Msg = UiSchema.TaggedEnum({
+      ToggledHaptics: { checked: Schema.Boolean },
+      Submitted: { value: Schema.String },
+    });
+
+    const SettingsForm = Html.component({
+      name: 'SettingsForm',
+      model: Schema.Struct({ enabled: Schema.Boolean, submitted: Schema.String }),
+      message: Msg,
+    }).make({
+      init: () => ({ enabled: true, submitted: '' }),
+      update: {
+        ToggledHaptics: ($, { checked }) => $.evolve({ enabled: checked }),
+        Submitted: ($, { value }) => $.evolve({ submitted: value }),
+      },
+      view: (h, model) =>
+        h.form
+          .on('submit', ({ fields }) => Msg.Submitted({ value: fields['haptics'] ?? '' }))
+          .children(
+            Switch(h, {
+              props: { checked: model.enabled, name: 'haptics' },
+              onToggle: ({ checked }) => Msg.ToggledHaptics({ checked }),
+              view: (parts) =>
+                parts
+                  .root(h.button.id('haptics-switch'))
+                  .children(parts.thumb(h.span.class('thumb'))),
+            }),
+            h.button.id('save').attr('type', 'submit').children('Save'),
+          ),
+    });
+
+    const rootContainer = createMockMasonView('scroll');
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const mounted = yield* MasonHost.mountEffect(
+            SettingsForm,
+            {},
+            rootContainer as unknown as NSView,
+            { host: { createElement: (tag) => createMockMasonView(tag) as unknown as NSView } },
+          );
+
+          const sw = findViews(rootContainer, (v) => v.id === 'haptics-switch')[0]!;
+          const [hidden] = findViews(sw, (v) => v.tag === 'input');
+          expect(hidden?.type).toBe('hidden');
+          expect(hidden?.visibility).toBe('collapse');
+          expect(hidden?.style['display']).toBe('none');
+
+          findViews(rootContainer, (v) => v.id === 'save')[0]!.emit('click');
+          yield* Effect.promise(flushMicrotasks);
+          expect(mounted.model()?.submitted).toBe('on');
+        }),
+      ),
+    );
+  });
 });

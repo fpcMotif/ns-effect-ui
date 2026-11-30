@@ -32,7 +32,6 @@ import * as Option from 'effect/Option';
 import type * as AsyncResult from 'effect/reactivity/AsyncResult';
 import type * as Scope from 'effect/Scope';
 import {
-  createDialogPresenter,
   createTopLayerDialogPresenter,
   type DialogMode,
   type DialogPresenter,
@@ -54,6 +53,7 @@ import { createEventController, type EventController } from './events.js';
 import { installTapToDismissKeyboard, syncNativeInput } from './input-native.js';
 import { collectSelectOptions, presentSelectPicker, selectedIndex } from './select.js';
 import { collectSvgTree, setSvgTree, SVG_TAGS } from './svg.js';
+import { createTopLayerView, createWindowDialogPresenter, safeAreaInsetsOf } from './top-layer.js';
 import { setVideoSources } from './video.js';
 import {
   ensureRuntimeGlobals,
@@ -78,7 +78,10 @@ export interface MakeHostOptions {
   readonly elements?: Readonly<Record<string, ElementConstructor>> | undefined;
   /** Custom element factory (primarily useful for headless/mock testing in Node). */
   readonly createElement?: ((tag: string) => NSView) | undefined;
-  /** Custom `<dialog>` presenter (defaults to NativeScript `showModal`). */
+  /**
+   * Custom `<dialog>` presenter. Defaults to a top layer above the app: the one
+   * `run` stacks above its `Frame`, otherwise one attached to the app window.
+   */
   readonly dialogPresenter?: DialogPresenter | undefined;
   /** Called whenever the folded document `<title>` changes. */
   readonly onTitle?: ((title: string) => void) | undefined;
@@ -217,7 +220,7 @@ export function makeHost(
   let revertScheduled = false;
   let lastTitle: string | undefined;
 
-  const dialogPresenter = options?.dialogPresenter ?? createDialogPresenter();
+  const dialogPresenter = options?.dialogPresenter ?? createWindowDialogPresenter();
 
   const getChildren = (node: MasonNode): Array<MasonNode> => {
     if (isContainer(node)) return node.children;
@@ -231,8 +234,8 @@ export function makeHost(
 
   /**
    * `<dialog>` nodes are tracked in the logical tree (so `parentOf`/`nextOf`
-   * remain exact for Effect UI reconciliation) but are presented via native
-   * `showModal` rather than attached inline into their parent's visual tree.
+   * remain exact for Effect UI reconciliation) but are shown by the dialog
+   * presenter rather than attached inline into their parent's visual tree.
    */
   const isPortalElement = (node: MasonNode): boolean =>
     isViewNode(node) && getTagName(node) === 'dialog';
@@ -903,15 +906,7 @@ export function run<
       // `<dialog>` renders in a second MasonKit root above the Frame (the
       // browser's top layer), covering the whole window; the presenter keeps
       // dialog content inside the safe area.
-      const topLayer = new Scroll() as unknown as NSView;
-      topLayer.className = 'mason-top-layer';
-      const topLayerStyle = topLayer.style as unknown as Record<string, unknown>;
-      topLayerStyle['width'] = '100%';
-      topLayerStyle['height'] = '100%';
-      topLayer.visibility = 'collapse';
-      const overflowing = topLayer as unknown as Record<string, unknown>;
-      overflowing['iosOverflowSafeArea'] = true;
-      overflowing['iosOverflowSafeAreaEnabled'] = true;
+      const topLayer = createTopLayerView();
 
       const frame = new Frame();
       frame.navigate({
@@ -942,11 +937,7 @@ export function run<
       appRoot.once('loaded', () => {
         installTapToDismissKeyboard(appRoot);
       });
-      safeAreaOf = () => {
-        const px = appRoot.getSafeAreaInsets();
-        const dip = (n: number) => Utils.layout.toDeviceIndependentPixels(n);
-        return { top: dip(px.top), right: dip(px.right), bottom: dip(px.bottom), left: dip(px.left) };
-      };
+      safeAreaOf = () => safeAreaInsetsOf(appRoot);
       return appRoot;
     },
   });

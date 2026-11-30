@@ -3,6 +3,7 @@
  */
 import type { View as NSView } from '@nativescript/core';
 import { normalizeMasonDeclaration } from '../postcss/values.js';
+import { getTagName } from './elements.js';
 
 type MutableView = Record<string, unknown> & {
   className: string;
@@ -149,11 +150,17 @@ function setDisabledState(view: MutableView, disabled: boolean): void {
 
 const closedPopovers = new WeakSet<MutableView>();
 const hiddenViews = new WeakSet<MutableView>();
+/**
+ * `<input type="hidden">` renders nothing in a browser, but MasonKit has no
+ * such input type and would draw a text field. It stays in the tree so forms
+ * still submit its value.
+ */
+const hiddenInputs = new WeakSet<MutableView>();
 
-/** Shows `view` only while it is neither `hidden` nor a closed popover. */
+/** Shows `view` only while it is neither `hidden`, a hidden input, nor a closed popover. */
 function applyVisibility(view: MutableView): void {
   const style = view.style;
-  if (hiddenViews.has(view) || closedPopovers.has(view)) {
+  if (hiddenViews.has(view) || hiddenInputs.has(view) || closedPopovers.has(view)) {
     view.visibility = 'collapse';
     if (style) {
       try {
@@ -274,6 +281,14 @@ export function applyAttr(
     }
     case 'type': {
       view['type'] = value ?? 'text';
+      if (getTagName(rawView) === 'input') {
+        const hidden = value?.trim().toLowerCase() === 'hidden';
+        if (hidden !== hiddenInputs.has(view)) {
+          if (hidden) hiddenInputs.add(view);
+          else hiddenInputs.delete(view);
+          applyVisibility(view);
+        }
+      }
       return;
     }
     case 'src': {

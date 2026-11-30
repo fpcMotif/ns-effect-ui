@@ -49,7 +49,7 @@ Pass these as `host` (in `MasonHost.run`, `mount`, or `mountEffect`):
 | `runsMounts` | `false` | Run `onMount` work. `@effect/ui-kit`'s mounts (Dialog/Drawer focus handling, swipe, ScrollArea and Toast tracking) need a browser DOM and fail their component natively; enable this only for host-neutral mounts such as `NativeMotion.track`. |
 | `onNavigate` | — | Called for an `<a href>` tap no click handler prevented. Without it, hrefs the mounted `Router` parses navigate that Router, and `http(s):`, `mailto:` and `tel:` URLs open with the system handler. |
 | `resolveUrl` / `assetBaseUrl` | — | Rewrite `src` / `poster`; there is no document origin natively, so root-relative URLs such as `/media/photo.jpg` need a base (e.g. `https://cdn.example.com` or `~/assets`). |
-| `dialogPresenter` | top layer | `MasonHost.run` renders `<dialog>` in a MasonKit layer above the app (`createTopLayerDialogPresenter`); custom roots fall back to a native modal. `<dialog data-presentation="sheet">` always uses the native sheet. |
+| `dialogPresenter` | top layer | `<dialog>` renders in a MasonKit layer above the app (`createTopLayerDialogPresenter`): `MasonHost.run` stacks it above its `Frame`, and custom roots (`mount`, `mountEffect`, `layer`, `run` with `createRoot`) get one attached to the app window when a dialog first opens. `<dialog data-presentation="sheet">` always uses the native sheet. |
 
 `MasonHost.run` also dismisses the keyboard when the user taps outside a text field (`installTapToDismissKeyboard` for custom roots), and `ensureRuntimeGlobals()` installs a native-backed `Intl` / `toLocale*` polyfill on runtimes built without ICU.
 
