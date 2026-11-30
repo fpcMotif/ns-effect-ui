@@ -100,6 +100,8 @@ export function configureAndroidSheetWindow(
   if (typeof __ANDROID__ === 'undefined' || !__ANDROID__) return false;
   try {
     const root = modalRoot as {
+      horizontalAlignment?: string;
+      verticalAlignment?: string;
       _dialogFragment?: {
         getDialog?: () => android.app.Dialog | null;
       };
@@ -108,14 +110,19 @@ export function configureAndroidSheetWindow(
     const win = dialog?.getWindow?.();
     if (!win) return false;
 
+    root.horizontalAlignment = 'stretch';
+    root.verticalAlignment = 'bottom';
+
     win.setBackgroundDrawable(
       new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT),
     );
+    win.getDecorView?.()?.setPadding(0, 0, 0, 0);
     win.setGravity(android.view.Gravity.BOTTOM);
     win.setLayout(
       android.view.ViewGroup.LayoutParams.MATCH_PARENT,
       android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
     );
+    win.setWindowAnimations(android.R.style.Animation_InputMethod);
 
     if (options?.dismissable === false) {
       dialog?.setCancelable(false);
@@ -124,6 +131,25 @@ export function configureAndroidSheetWindow(
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Applies native iOS/Android sheet presentation synchronously during the modal
+ * lifecycle (`loaded` / `showingModally` / `shownModally`). On Android this
+ * runs inside `DialogFragment.onStart()` before the first frame paints, avoiding
+ * a center-screen flash before docking to the bottom.
+ */
+export function applySheetPresentation(
+  modalRoot: unknown,
+  options?: SheetOptions | undefined,
+): void {
+  const configuredIOS = configureIOSSheetController(modalRoot, options);
+  configureAndroidSheetWindow(modalRoot, options);
+  if (typeof __APPLE__ !== 'undefined' && __APPLE__ && !configuredIOS) {
+    setTimeout(() => {
+      configureIOSSheetController(modalRoot, options);
+    }, 0);
   }
 }
 
@@ -241,10 +267,7 @@ export function presentNativeSheet(
   };
 
   const applySheetConfig = () => {
-    setTimeout(() => {
-      configureIOSSheetController(root, options);
-      configureAndroidSheetWindow(root, options);
-    }, 0);
+    applySheetPresentation(root, options);
   };
 
   root.on?.('loaded', applySheetConfig);
@@ -255,6 +278,7 @@ export function presentNativeSheet(
     context: null,
     closeCallback: () => options?.onClose?.(),
     fullscreen: false,
+    stretched: true,
     animated: true,
     cancelable: options?.dismissable !== false,
     ios: { presentationStyle: IOS_PAGE_SHEET },

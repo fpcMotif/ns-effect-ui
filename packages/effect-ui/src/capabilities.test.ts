@@ -65,6 +65,7 @@ import {
   makeTestSheetLayer,
   OpenSheet,
   parseSheetOptionsFromAttributes,
+  presentNativeSheet,
 } from './sheet/index.js';
 import {
   createMockDialogPresenter,
@@ -219,6 +220,93 @@ describe('NativeSheet (UISheetPresentationController & Android sheet options/Com
         }).pipe(Effect.provide(fullLayer)),
       ),
     );
+  });
+
+  it('configures Android sheet window synchronously during loaded/shownModally without setTimeout flash', () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevAndroidFlag = g['__ANDROID__'];
+    const prevAndroidGlobal = g['android'];
+
+    const setBackgroundDrawable = vi.fn();
+    const setPadding = vi.fn();
+    const setGravity = vi.fn();
+    const setLayout = vi.fn();
+    const setWindowAnimations = vi.fn();
+    const setCancelable = vi.fn();
+    const setCanceledOnTouchOutside = vi.fn();
+
+    g['__ANDROID__'] = true;
+    g['android'] = {
+      graphics: {
+        Color: { TRANSPARENT: 0 },
+        drawable: {
+          ColorDrawable: class {
+            constructor(public readonly color: number) {}
+          },
+        },
+      },
+      view: {
+        Gravity: { BOTTOM: 80 },
+        ViewGroup: { LayoutParams: { MATCH_PARENT: -1, WRAP_CONTENT: -2 } },
+      },
+      R: { style: { Animation_InputMethod: 16973910 } },
+    };
+
+    try {
+      const listeners = new Map<string, Array<() => void>>();
+      const emit = (event: string) => {
+        for (const fn of listeners.get(event) ?? []) fn();
+      };
+      const fakeWindow = {
+        setBackgroundDrawable,
+        getDecorView: () => ({ setPadding }),
+        setGravity,
+        setLayout,
+        setWindowAnimations,
+      };
+      const fakeDialog = {
+        getWindow: () => fakeWindow,
+        setCancelable,
+        setCanceledOnTouchOutside,
+      };
+      const root: Record<string, unknown> = {
+        horizontalAlignment: 'center',
+        verticalAlignment: 'middle',
+        _dialogFragment: { getDialog: () => fakeDialog },
+        on: (event: string, cb: () => void) => {
+          listeners.set(event, [...(listeners.get(event) ?? []), cb]);
+        },
+      };
+
+      let modalOpts: Record<string, unknown> | undefined;
+      presentNativeSheet(
+        {
+          showModal: (_view, opts) => {
+            modalOpts = opts;
+            // Simulate Android DialogFragment.onStart() firing 'loaded' synchronously
+            emit('loaded');
+          },
+        },
+        root,
+        { dismissable: false },
+      );
+
+      // Must be configured synchronously BEFORE any timer/macrotask runs.
+      expect(modalOpts?.['stretched']).toBe(true);
+      expect(root['horizontalAlignment']).toBe('stretch');
+      expect(root['verticalAlignment']).toBe('bottom');
+      expect(setGravity).toHaveBeenCalledWith(80);
+      expect(setLayout).toHaveBeenCalledWith(-1, -2);
+      expect(setPadding).toHaveBeenCalledWith(0, 0, 0, 0);
+      expect(setWindowAnimations).toHaveBeenCalledWith(16973910);
+      expect(setCancelable).toHaveBeenCalledWith(false);
+      expect(setCanceledOnTouchOutside).toHaveBeenCalledWith(false);
+    } finally {
+      if (prevAndroidFlag === undefined) delete g['__ANDROID__'];
+      else g['__ANDROID__'] = prevAndroidFlag;
+      if (prevAndroidGlobal === undefined) delete g['android'];
+      else g['android'] = prevAndroidGlobal;
+    }
   });
 });
 
