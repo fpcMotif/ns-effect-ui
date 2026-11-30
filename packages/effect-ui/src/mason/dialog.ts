@@ -10,8 +10,7 @@
 import { Application, Frame, type View as NSView } from '@nativescript/core';
 import { Div } from '@triniwiz/nativescript-masonkit';
 import {
-  configureAndroidSheetWindow,
-  configureIOSSheetController,
+  applySheetPresentation,
   parseSheetOptionsFromAttributes,
 } from '../sheet/index.js';
 import { restoreInlineProperties } from './styles.js';
@@ -193,15 +192,15 @@ export function createDialogPresenter(): DialogPresenter {
 
       const applyPresentation = () => {
         if (isSheet) {
-          setTimeout(() => {
-            configureIOSSheetController(root, sheetOpts);
-            configureAndroidSheetWindow(root, sheetOpts);
-          }, 0);
+          applySheetPresentation(root, sheetOpts);
         } else {
           clearModalWindowBackground(root);
         }
       };
 
+      if (isSheet) {
+        root.on('loaded', applyPresentation);
+      }
       root.on('showingModally', applyPresentation);
       root.on('shownModally', applyPresentation);
 
@@ -221,6 +220,7 @@ export function createDialogPresenter(): DialogPresenter {
           }
         },
         fullscreen: !isSheet,
+        stretched: isSheet,
         animated: true,
         cancelable: isSheet ? sheetOpts?.dismissable !== false : false,
         ios: { presentationStyle: isSheet ? IOS_PAGE_SHEET : IOS_OVER_FULL_SCREEN },
