@@ -2,6 +2,12 @@
 
 All notable changes to `@nstudio/nativescript-effect-ui` are documented here.
 
+## 0.1.4 (2026-12-01)
+
+### Sheet (`@nstudio/nativescript-effect-ui/sheet`)
+
+- Configure the Android sheet dialog window synchronously during `loaded`/`showingModally`/`shownModally` with `stretched: true` and slide-up window animations so native bottom sheets (`<dialog data-presentation="sheet">` and `presentNativeSheet`) dock at the bottom from the first frame without a center-screen flash ([#16](https://github.com/nstudio/ns-effect-ui/pull/16)). Thanks to [@herefishyfish](https://github.com/herefishyfish).
+
 ## 0.1.3 (2026-11-29)
 
 Apps compiled with `@nstudio/nativescript-compiler` need `9.2.0-alpha.23` or later with this release: hiding an element now goes through MasonKit's visibility setter, which earlier compiler versions overflow the stack on in iOS builds.
