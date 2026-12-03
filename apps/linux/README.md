@@ -18,7 +18,7 @@ pnpm --filter @ns-effect-ui/linux start:node
 `@triniwiz/nativescript-masonkit` ships native Linux (`index.linux.js` + `libmasonkit.so`) support alongside `@nativescript/linux`:
 
 ```bash
-cd apps/native
+cd apps/mobile
 ns platform add linux
 ns run linux --no-hmr
 ```

@@ -6,7 +6,7 @@
  * WebViews and zero Electron.
  *
  * Run on Windows with: `pnpm windows` (Bun) or `pnpm --filter @ns-effect-ui/windows start:node`
- * Or run the full MasonKit WinUI 3 app with: `ns run windows` (from `apps/native`)
+ * Or run the full MasonKit WinUI 3 app with: `ns run windows` (from `apps/mobile`)
  */
 import { WindowsHost, WindowsPlatformLayer } from '@nstudio/nativescript-effect-ui/windows';
 import { PulseApp, SharedDomainLayer } from '@ns-effect-ui/shared';

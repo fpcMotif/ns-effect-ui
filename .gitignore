@@ -2,9 +2,9 @@ node_modules/
 dist/
 .DS_Store
 *.log
-apps/native/platforms/
-apps/native/hooks/
-apps/native/.ns-vite-build/
-apps/native/node_modules/
+apps/mobile/platforms/
+apps/mobile/hooks/
+apps/mobile/.ns-vite-build/
+apps/mobile/node_modules/
 .vite/
 coverage/

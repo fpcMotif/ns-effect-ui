@@ -18,7 +18,7 @@ pnpm --filter @ns-effect-ui/windows start:node
 `@triniwiz/nativescript-masonkit` ships native Windows (`index.windows.js`) support alongside `@nativescript/windows`:
 
 ```powershell
-cd apps/native
+cd apps/mobile
 ns platform add windows
 ns run windows --no-hmr
 ```

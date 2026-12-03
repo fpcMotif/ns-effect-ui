@@ -5,7 +5,7 @@
  * `@nativescript/linux-napi`) with zero WebViews and zero Electron.
  *
  * Run on Linux with: `pnpm linux` (Bun) or `pnpm --filter @ns-effect-ui/linux start:node`
- * Or run the full MasonKit GTK4 app with: `ns run linux` (from `apps/native`)
+ * Or run the full MasonKit GTK4 app with: `ns run linux` (from `apps/mobile`)
  */
 import { LinuxHost, LinuxPlatformLayer } from '@nstudio/nativescript-effect-ui/linux';
 import { PulseApp, SharedDomainLayer } from '@ns-effect-ui/shared';

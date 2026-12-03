@@ -5,7 +5,7 @@ import { masonPostcssPlugins, normalizeMasonDeclaration } from '@nstudio/natives
 
 const appDir = import.meta.dirname;
 
-describe('apps/native Mason PostCSS pipeline', () => {
+describe('apps/mobile Mason PostCSS pipeline', () => {
   it('preserves px units on line-height so lengths are not treated as multipliers', () => {
     expect(normalizeMasonDeclaration('line-height', 'calc(var(--spacing) * 8)')).toBe('32px');
     expect(normalizeMasonDeclaration('line-height', '2rem')).toBe('32px');

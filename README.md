@@ -99,7 +99,7 @@ const AppLayer = SharedDomainLayer.pipe(Layer.provideMerge(WebPlatformLayer));
 Effect.runFork(Layer.launch(BrowserHost.mount(PulseApp, {}, document.getElementById('app')!).pipe(Layer.provide(AppLayer))));
 ```
 
-**On NativeScript iOS / Android (`apps/native/src/main.ts`):**
+**On NativeScript iOS / Android (`apps/mobile/src/main.ts`):**
 ```ts
 const AppLayer = SharedDomainLayer.pipe(Layer.provideMerge(NativePlatformLayer));
 Effect.runFork(Layer.launch(MasonHost.mount(PulseApp, {}, masonRoot).pipe(Layer.provide(AppLayer))));
@@ -179,7 +179,7 @@ ns-effect-ui/
 │   └── shared-app/               # @ns-effect-ui/shared ("Effect Pulse", 100% shared app + CSS + Play tests)
 └── apps/
     ├── web/                      # Vite 8 + Tailwind v4 web app (BrowserHost.mount)
-    ├── native/                   # NativeScript 9.1 + @nativescript/vite + MasonKit app (iOS, Android, Windows, Linux)
+    ├── mobile/                   # NativeScript 9.1 + @nativescript/vite + MasonKit app (iOS, Android, Windows, Linux)
     ├── macos/                    # Native macOS AppKit desktop app (@nativescript/macos-node-api + MacosHost.run)
     ├── windows/                  # Native Windows desktop app (@nativescript/windows / windows-napi + WindowsHost.run)
     └── linux/                    # Native Linux GTK4 desktop app (@nativescript/linux / linux-napi + LinuxHost.run)
