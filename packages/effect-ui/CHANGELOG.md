@@ -2,6 +2,15 @@
 
 All notable changes to `@nstudio/nativescript-effect-ui` are documented here.
 
+## Unreleased
+
+### Mason (`@nstudio/nativescript-effect-ui/mason`)
+
+- `MasonHost` composes `<select>`, `<svg>`, `<video>` and `<dialog>` as extensions (`selectExtension`, `svgExtension`, `videoExtension`, `dialogExtension`). `makeHost` uses `defaultExtensions()` unless `MakeHostOptions.extensions` is given, so default rendering is unchanged. Custom extensions implement `MasonHost.Extension`.
+- New `MakeHostOptions.topLayer`: the MasonKit root `<dialog>` presents into. `run` provides its own; custom roots (`createRoot`, `mount`) can pass one.
+- `getDefaultElementRegistry()` and `createMasonElement()` no longer include `svg` and `video`; their element classes come from `svgExtension` and `videoExtension`.
+- Moving a node between parents now redraws the `<svg>` or `<video>` it left.
+
 ## 0.1.5 (2026-12-04)
 
 ### Desktop hosts (`@nstudio/nativescript-effect-ui/macos`, `/windows`, `/linux`)

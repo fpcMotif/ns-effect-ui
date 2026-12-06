@@ -31,12 +31,8 @@ import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import type * as AsyncResult from 'effect/reactivity/AsyncResult';
 import type * as Scope from 'effect/Scope';
-import {
-  createTopLayerDialogPresenter,
-  type DialogMode,
-  type DialogPresenter,
-  type SafeAreaInsets,
-} from './dialog.js';
+import type { DialogPresenter } from './dialog.js';
+import { dialogExtension } from './dialog-extension.js';
 import {
   createContainerNode,
   createMasonElement,
@@ -47,14 +43,14 @@ import {
   isTextNode,
   isViewNode,
   type MasonNode,
-  type MasonTextNode,
 } from './elements.js';
 import { createEventController, type EventController } from './events.js';
+import type { Extension, ExtensionHooks, SafeAreaInsets, TopLayer } from './extension.js';
 import { installTapToDismissKeyboard, syncNativeInput } from './input-native.js';
-import { collectSelectOptions, presentSelectPicker, selectedIndex } from './select.js';
-import { collectSvgTree, setSvgTree, SVG_TAGS } from './svg.js';
-import { createTopLayerView, createWindowDialogPresenter, safeAreaInsetsOf } from './top-layer.js';
-import { setVideoSources } from './video.js';
+import { selectExtension } from './select.js';
+import { svgExtension } from './svg.js';
+import { createTopLayerView, safeAreaInsetsOf } from './top-layer.js';
+import { videoExtension } from './video.js';
 import {
   ensureRuntimeGlobals,
   makeNativeAnimationFrames,
@@ -79,10 +75,22 @@ export interface MakeHostOptions {
   /** Custom element factory (primarily useful for headless/mock testing in Node). */
   readonly createElement?: ((tag: string) => NSView) | undefined;
   /**
-   * Custom `<dialog>` presenter. Defaults to a top layer above the app: the one
-   * `run` stacks above its `Frame`, otherwise one attached to the app window.
+   * Custom `<dialog>` presenter for the default extensions. With `extensions`,
+   * pass it to `dialogExtension` instead.
    */
   readonly dialogPresenter?: DialogPresenter | undefined;
+  /**
+   * Element behaviors to compose, replacing {@link defaultExtensions}
+   * (`<select>`, `<svg>`, `<video>`, `<dialog>`). An element no extension
+   * owns renders as a block with its children inline: a `<dialog>` without
+   * the dialog extension is always shown.
+   */
+  readonly extensions?: ReadonlyArray<Extension> | undefined;
+  /**
+   * The MasonKit root above the app that extensions present overlays such as
+   * `<dialog>` into. `run` provides the one it stacks above its `Frame`.
+   */
+  readonly topLayer?: TopLayer | undefined;
   /** Called whenever the folded document `<title>` changes. */
   readonly onTitle?: ((title: string) => void) | undefined;
   /**
@@ -150,6 +158,8 @@ export const controlledProps: ReadonlySet<string> = new Set([
   'popoverOpen',
 ]);
 
+const NO_INSETS: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
 const INPUT_TRAIT_ATTRS: ReadonlySet<string> = new Set([
   'type',
   'inputmode',
@@ -160,12 +170,6 @@ const INPUT_TRAIT_ATTRS: ReadonlySet<string> = new Set([
   'autocomplete',
 ]);
 
-
-const dialogModeOf = (name: string, value: unknown): DialogMode => {
-  if (!value) return false;
-  if (name === 'popoverOpen') return 'popover';
-  return value === 'modal' ? 'modal' : true;
-};
 
 interface HostInternals {
   /** Router-backed link navigation, supplied when a `Router` is in context. */
@@ -198,6 +202,14 @@ type MasonParentView = NSView & {
   removeChildren?: () => void;
 };
 
+/** The extensions `makeHost` composes when `MakeHostOptions.extensions` is not given. */
+export const defaultExtensions = (options?: MakeHostOptions | undefined): ReadonlyArray<Extension> => [
+  selectExtension(),
+  svgExtension(),
+  videoExtension(),
+  dialogExtension(options?.dialogPresenter),
+];
+
 /**
  * Builds a `Renderer.Host<MasonNode>` backed by NativeScript + MasonKit, plus
  * its `EventController` and `dispose` cleanup hook.
@@ -214,13 +226,23 @@ export function makeHost(
   const parents = new WeakMap<MasonNode, MasonNode>();
   const childrenMap = new WeakMap<MasonNode, Array<MasonNode>>();
   const wantedControlled = new WeakMap<NSView, Map<string, unknown>>();
-  const pendingDialogs = new Map<NSView, DialogMode>();
-  const activeDialogs = new Set<NSView>();
   const pendingReverts = new Set<NSView>();
   let revertScheduled = false;
   let lastTitle: string | undefined;
 
-  const dialogPresenter = options?.dialogPresenter ?? createWindowDialogPresenter();
+  const extensions = options?.extensions ?? defaultExtensions(options);
+  let elements: Readonly<Record<string, ElementConstructor>> | undefined;
+  const elementsOf = (): Readonly<Record<string, ElementConstructor>> | undefined => {
+    if (elements !== undefined) return elements;
+    let merged = options?.elements;
+    for (const extension of extensions) {
+      const own = extension.elements?.();
+      if (own !== undefined) merged = { ...own, ...merged };
+    }
+    return (elements = merged ?? {});
+  };
+  const createView = (tag: string): NSView =>
+    options?.createElement ? options.createElement(tag) : createMasonElement(tag, elementsOf());
 
   const getChildren = (node: MasonNode): Array<MasonNode> => {
     if (isContainer(node)) return node.children;
@@ -232,64 +254,63 @@ export function makeHost(
     return list;
   };
 
-  /**
-   * `<dialog>` nodes are tracked in the logical tree (so `parentOf`/`nextOf`
-   * remain exact for Effect UI reconciliation) but are shown by the dialog
-   * presenter rather than attached inline into their parent's visual tree.
-   */
+  const textOf = (node: MasonNode): string => {
+    if (isTextNode(node)) return node.data;
+    let out = '';
+    for (const child of getChildren(node)) out += textOf(child);
+    return out;
+  };
+
+  const resolveAssetUrl = (url: string, tag: string, attribute: string): string => {
+    if (options?.resolveUrl) return options.resolveUrl(url, { tag, attribute });
+    const base = options?.assetBaseUrl;
+    if (!base || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith('~') || url.startsWith('//')) {
+      return url;
+    }
+    const trimmedBase = base.endsWith('/') ? base.slice(0, -1) : base;
+    return url.startsWith('/') ? `${trimmedBase}${url}` : `${trimmedBase}/${url}`;
+  };
+
+  const events = createEventController(
+    {
+      parentOf: (node) => parents.get(node),
+      childrenOf: (node) => getChildren(node),
+    },
+    (node, handled) => {
+      if (!wantedControlled.has(node)) return;
+      if (handled) scheduleRevert(node);
+      else revertControlled(node);
+    },
+  );
+
+  const hooks: ReadonlyArray<ExtensionHooks> = extensions.map((extension) =>
+    extension.make({
+      events,
+      tagOf: getTagName,
+      isElement: (node): node is NSView => node !== undefined && isViewNode(node),
+      createText: createTextNode,
+      parentOf: (node) => parents.get(node),
+      childrenOf: getChildren,
+      textOf,
+      createElement: createView,
+      isControlled: (view, name) => wantedControlled.get(view)?.has(name) === true,
+      resolveAssetUrl,
+      topLayer: options?.topLayer,
+    }),
+  );
+  const anyHook = (test: (h: ExtensionHooks) => boolean | undefined): boolean => hooks.some(test);
+  const tagOf = (node: MasonNode): string => getTagName(node) ?? '';
+
+  /** Elements an extension shows itself instead of attaching them inside their parent. */
   const isPortalElement = (node: MasonNode): boolean =>
-    isViewNode(node) && getTagName(node) === 'dialog';
+    isViewNode(node) && anyHook((h) => h.portal?.(tagOf(node)));
 
   /** Parents whose children exist only in the logical tree. */
-  const rendersChildrenItself = (parent: MasonNode): boolean => {
-    if (!isViewNode(parent)) return false;
-    const tag = getTagName(parent);
-    return (
-      tag === 'select' ||
-      tag === 'optgroup' ||
-      tag === 'datalist' ||
-      tag === 'video' ||
-      (tag !== undefined && SVG_TAGS.has(tag))
-    );
-  };
+  const rendersChildrenItself = (parent: MasonNode): boolean =>
+    isViewNode(parent) && anyHook((h) => h.ownsChildren?.(tagOf(parent)));
 
-  /** Attributes as written, for elements the host draws from their attributes. */
-  const rawAttrs = new WeakMap<MasonNode, Record<string, string>>();
-  const recordsRawAttrs = (tag: string | undefined): boolean =>
-    tag === 'source' || (tag !== undefined && SVG_TAGS.has(tag));
-  const recordAttr = (node: MasonNode, name: string, value: string | undefined): void => {
-    let attrs = rawAttrs.get(node);
-    if (attrs === undefined) {
-      attrs = {};
-      rawAttrs.set(node, attrs);
-    }
-    if (value === undefined) delete attrs[name];
-    else attrs[name] = value;
-  };
-
-  const dirtySvgs = new Set<NSView>();
-  const dirtyVideos = new Set<NSView>();
-  /** Queues a redraw of the outermost `<svg>` containing `node`, and of a `<video>` owning it. */
-  const markDrawnAncestors = (node: MasonNode): void => {
-    let svg: NSView | undefined;
-    let cur: MasonNode | undefined = node;
-    let depth = 0;
-    while (cur !== undefined) {
-      if (isViewNode(cur)) {
-        const tag = getTagName(cur);
-        if (tag === 'svg') svg = cur;
-        else if (tag === 'video' && depth <= 1) dirtyVideos.add(cur);
-      }
-      cur = parents.get(cur);
-      depth++;
-    }
-    if (svg !== undefined) dirtySvgs.add(svg);
-  };
-  const isInsideSvg = (node: MasonNode): boolean => {
-    for (let cur = parents.get(node); cur !== undefined; cur = parents.get(cur)) {
-      if (isViewNode(cur) && getTagName(cur) === 'svg') return true;
-    }
-    return false;
+  const childrenChanged = (parent: MasonNode): void => {
+    for (const h of hooks) h.childrenChanged?.(parent);
   };
 
   const findNextNativeSibling = (
@@ -306,6 +327,14 @@ export function makeHost(
   };
 
   const writeControlledProp = (view: NSView, name: string, value: unknown): boolean => {
+    const tag = tagOf(view);
+    if (anyHook((h) => h.setControlled?.(view, tag, name, value))) return false;
+    const wrote = writeCoreControlledProp(view, name, value);
+    if (wrote) for (const h of hooks) h.controlledWritten?.(view, tag, name);
+    return wrote;
+  };
+
+  const writeCoreControlledProp = (view: NSView, name: string, value: unknown): boolean => {
     const anyView = view as unknown as Record<string, unknown>;
     if (name === 'value') {
       const next = value == null ? '' : String(value);
@@ -320,7 +349,6 @@ export function makeHost(
       } finally {
         events.setSuppressing(false);
       }
-      if (selectLabels.has(view)) refreshSelect(view);
       return true;
     }
     if (name === 'checked') {
@@ -334,17 +362,13 @@ export function makeHost(
       }
       return true;
     }
-    if (name === 'open' || name === 'popoverOpen') {
-      if (getTagName(view) === 'dialog') {
-        pendingDialogs.set(view, dialogModeOf(name, value));
-        return false;
-      }
-      if (name === 'popoverOpen') {
-        const next = Boolean(value);
-        if (anyView['popoverOpen'] === next) return false;
-        setPopoverOpenState(view, next);
-        return true;
-      }
+    if (name === 'popoverOpen') {
+      const next = Boolean(value);
+      if (anyView['popoverOpen'] === next) return false;
+      setPopoverOpenState(view, next);
+      return true;
+    }
+    if (name === 'open') {
       const next = Boolean(value);
       if (Boolean(anyView['open']) === next) return false;
       anyView['open'] = next;
@@ -377,18 +401,6 @@ export function makeHost(
     }
   };
 
-  const events = createEventController(
-    {
-      parentOf: (node) => parents.get(node),
-      childrenOf: (node) => getChildren(node),
-    },
-    (node, handled) => {
-      if (!wantedControlled.has(node)) return;
-      if (handled) scheduleRevert(node);
-      else revertControlled(node);
-    },
-  );
-
   const detachNative = (parent: MasonNode, child: MasonNode): void => {
     if (isContainer(parent) || isPortalElement(child) || rendersChildrenItself(parent)) return;
     const p = parent as MasonParentView;
@@ -415,20 +427,14 @@ export function makeHost(
     }
   };
 
-  const closeDialogsInSubtree = (node: MasonNode): void => {
+  const removedSubtree = (node: MasonNode): void => {
     if (isViewNode(node)) {
       accessibleControls.delete(node);
-      selectLabels.delete(node);
-      dirtySvgs.delete(node);
-      dirtyVideos.delete(node);
-    }
-    if (isViewNode(node) && activeDialogs.has(node)) {
-      activeDialogs.delete(node);
-      pendingDialogs.delete(node);
-      dialogPresenter.dispose(node);
+      const tag = tagOf(node);
+      for (const h of hooks) h.removed?.(node, tag);
     }
     for (const child of getChildren(node)) {
-      closeDialogsInSubtree(child);
+      removedSubtree(child);
     }
   };
 
@@ -437,78 +443,14 @@ export function makeHost(
    * buttons and links without `aria-label` get their text content as label.
    */
   const accessibleControls = new Set<NSView>();
-  const textOf = (node: MasonNode): string => {
-    if (isTextNode(node)) return node.data;
-    let out = '';
-    for (const child of getChildren(node)) out += textOf(child);
-    return out;
-  };
-  const selectLabels = new Map<NSView, MasonTextNode>();
-  const selectTree = {
-    childrenOf: (node: MasonNode) => getChildren(node),
-    tagOf: (node: MasonNode) => getTagName(node),
-    textOf: (node: MasonNode) => textOf(node),
-    attrOf: (node: MasonNode, name: string) =>
-      isViewNode(node) ? (node as unknown as Record<string, unknown>)[name] : undefined,
-  };
-  const refreshSelect = (select: NSView): void => {
-    const label = selectLabels.get(select);
-    if (!label) return;
-    const opts = collectSelectOptions<MasonNode>(select, selectTree);
-    const index = selectedIndex(opts, (select as unknown as Record<string, unknown>)['value']);
-    const text = index >= 0 ? opts[index]!.label : '';
-    if (label.data !== `${text} \u25BE`) label.data = `${text} \u25BE`;
-    const anyView = select as unknown as Record<string, unknown>;
-    if (anyView['aria-label'] == null && anyView['accessibilityLabel'] !== text) {
-      anyView['accessibilityLabel'] = text;
-    }
-  };
-  const openSelect = (select: NSView): void => {
-    if ((select as unknown as Record<string, unknown>)['disabled'] !== undefined) return;
-    const opts = collectSelectOptions<MasonNode>(select, selectTree);
-    const title = (select as unknown as Record<string, unknown>)['aria-label'];
-    void presentSelectPicker(opts, typeof title === 'string' ? title : undefined).then((index) => {
-      if (index === undefined) return;
-      const anySelect = select as unknown as Record<string, unknown>;
-      if (anySelect['value'] === opts[index]!.value) return;
-      events.setSuppressing(true);
-      try {
-        anySelect['value'] = opts[index]!.value;
-      } finally {
-        events.setSuppressing(false);
-      }
-      refreshSelect(select);
-      events.emitControlEdit(select);
-    });
-  };
-  const initSelect = (select: NSView): void => {
-    const label = createTextNode('');
-    const labelView = options?.createElement
-      ? options.createElement('span')
-      : createMasonElement('span', options?.elements);
-    (labelView as MasonParentView).insertBefore?.(label, null);
-    (select as MasonParentView).insertBefore?.(labelView, null);
-    selectLabels.set(select, label);
-    if (typeof select.on === 'function') select.on('click', () => openSelect(select));
-  };
 
   const refreshAccessibilityLabels = (): void => {
     for (const view of accessibleControls) {
       const anyView = view as unknown as Record<string, unknown>;
-      if (anyView['aria-label'] != null || selectLabels.has(view)) continue;
+      if (anyView['aria-label'] != null) continue;
       const label = textOf(view).replace(/\s+/g, ' ').trim();
       if (anyView['accessibilityLabel'] !== label) anyView['accessibilityLabel'] = label;
     }
-  };
-
-  const resolveAssetUrl = (url: string, tag: string, attribute: string): string => {
-    if (options?.resolveUrl) return options.resolveUrl(url, { tag, attribute });
-    const base = options?.assetBaseUrl;
-    if (!base || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith('~') || url.startsWith('//')) {
-      return url;
-    }
-    const trimmedBase = base.endsWith('/') ? base.slice(0, -1) : base;
-    return url.startsWith('/') ? `${trimmedBase}${url}` : `${trimmedBase}/${url}`;
   };
 
   const followLink = (href: string): boolean => {
@@ -538,9 +480,7 @@ export function makeHost(
     eventController: events,
 
     createElement(tag) {
-      const view = options?.createElement
-        ? options.createElement(tag)
-        : createMasonElement(tag, options?.elements);
+      const view = createView(tag);
       const tagName = getTagName(view);
       if (tagName !== undefined && initAccessibility(view, tagName)) {
         accessibleControls.add(view);
@@ -549,8 +489,9 @@ export function makeHost(
         events.wireSubmitTrigger(view);
       } else if (tagName === 'a') {
         events.wireAnchorTrigger(view, followLink);
-      } else if (tagName === 'select') {
-        initSelect(view);
+      }
+      if (tagName !== undefined) {
+        for (const h of hooks) h.created?.(view, tagName);
       }
       return view;
     },
@@ -576,32 +517,15 @@ export function makeHost(
     setAttr(node, name, value, previous) {
       if (!isViewNode(node)) return;
       const lower = name.toLowerCase();
-      const tagName = getTagName(node);
-      if (recordsRawAttrs(tagName)) {
-        recordAttr(node, name, value);
-        markDrawnAncestors(node);
-        if (tagName !== 'svg' && tagName !== 'source') return;
-      } else if (isInsideSvg(node)) {
-        recordAttr(node, name, value);
-        markDrawnAncestors(node);
-        return;
-      }
-      if (lower === 'open' && getTagName(node) === 'dialog') {
-        const wanted = wantedControlled.get(node);
-        if (!wanted?.has('open') && !wanted?.has('popoverOpen')) {
-          pendingDialogs.set(node, value !== undefined);
-        }
-        (node as unknown as Record<string, unknown>)['open'] = value;
-        return;
-      }
+      const tagName = tagOf(node);
+      if (anyHook((h) => h.setAttr?.(node, tagName, name, value, previous))) return;
       if ((lower === 'src' || lower === 'poster') && value) {
-        applyAttr(node, name, resolveAssetUrl(value, getTagName(node) ?? '', lower), previous);
+        applyAttr(node, name, resolveAssetUrl(value, tagName, lower), previous);
         return;
       }
       applyAttr(node, name, value, previous);
       if (INPUT_TRAIT_ATTRS.has(lower)) {
-        const inputTag = getTagName(node);
-        if (inputTag === 'input' || inputTag === 'textarea') syncNativeInput(node, inputTag);
+        if (tagName === 'input' || tagName === 'textarea') syncNativeInput(node, tagName);
       }
     },
 
@@ -615,9 +539,8 @@ export function makeHost(
         let wanted = wantedControlled.get(node);
         if (value === undefined) {
           wanted?.delete(name);
-          if ((name === 'open' || name === 'popoverOpen') && getTagName(node) === 'dialog') {
-            pendingDialogs.set(node, false);
-          } else if (name === 'popoverOpen') {
+          const tag = tagOf(node);
+          if (!anyHook((h) => h.setControlled?.(node, tag, name, undefined)) && name === 'popoverOpen') {
             setPopoverOpenState(node, false);
           }
         } else {
@@ -636,8 +559,10 @@ export function makeHost(
 
     insertBefore(parent, node, ref) {
       // Remove from previous parent first if reparenting or moving.
-      if (parents.get(node) !== undefined) {
+      const oldParent = parents.get(node);
+      if (oldParent !== undefined) {
         detachLogical(node);
+        childrenChanged(oldParent);
       }
 
       const siblings = getChildren(parent);
@@ -650,20 +575,20 @@ export function makeHost(
       siblings.splice(insertIndex, 0, node);
       parents.set(node, parent);
       attachNative(parent, node, nativeRef);
-      markDrawnAncestors(node);
+      for (const h of hooks) h.inserted?.(node);
     },
 
     remove(node) {
-      closeDialogsInSubtree(node);
+      removedSubtree(node);
       const parent = parents.get(node);
-      if (parent !== undefined) markDrawnAncestors(parent);
+      if (parent !== undefined) childrenChanged(parent);
       detachLogical(node);
     },
 
     removeChildren(parent, nodes) {
-      markDrawnAncestors(parent);
+      childrenChanged(parent);
       for (const node of nodes) {
-        closeDialogsInSubtree(node);
+        removedSubtree(node);
         detachLogical(node);
       }
     },
@@ -691,50 +616,7 @@ export function makeHost(
 
     commit() {
       refreshAccessibilityLabels();
-      for (const select of selectLabels.keys()) refreshSelect(select);
-      for (const svg of dirtySvgs) {
-        if (isInsideSvg(svg)) continue;
-        setSvgTree(
-          svg,
-          collectSvgTree<MasonNode>(svg, {
-            tagOf: (n) => getTagName(n),
-            attrsOf: (n) => rawAttrs.get(n) ?? {},
-            childrenOf: (n) => getChildren(n),
-          }),
-        );
-      }
-      dirtySvgs.clear();
-      for (const video of dirtyVideos) {
-        const sources = getChildren(video)
-          .filter((c) => isViewNode(c) && getTagName(c) === 'source')
-          .map((c) => {
-            const attrs = rawAttrs.get(c) ?? {};
-            return {
-              src: attrs['src'] ? resolveAssetUrl(attrs['src'], 'source', 'src') : '',
-              ...(attrs['type'] ? { type: attrs['type'] } : {}),
-            };
-          })
-          .filter((source) => source.src !== '');
-        setVideoSources(video, sources);
-      }
-      dirtyVideos.clear();
-      if (pendingDialogs.size === 0) return;
-      for (const [dialog, desired] of pendingDialogs) {
-        const wantOpen = desired !== false;
-        if (wantOpen) activeDialogs.add(dialog);
-        else activeDialogs.delete(dialog);
-
-        dialogPresenter.sync(dialog, desired, {
-          onCancel: () => {
-            events.fireDirect(dialog, 'cancel', { cancelable: true });
-          },
-          onClose: () => {
-            activeDialogs.delete(dialog);
-            events.fireDirect(dialog, 'close', { returnValue: '' });
-          },
-        });
-      }
-      pendingDialogs.clear();
+      for (const h of hooks) h.commit?.();
     },
 
     head(head) {
@@ -746,9 +628,7 @@ export function makeHost(
     },
 
     dispose() {
-      pendingDialogs.clear();
-      activeDialogs.clear();
-      dialogPresenter.disposeAll();
+      for (const h of hooks) h.dispose?.();
     },
   };
 }
@@ -878,14 +758,8 @@ export function run<
     const appLayer = mount(component, props, container, {
       ...options,
       host: {
+        ...(topLayer ? { topLayer: { view: topLayer, safeAreaInsets: () => safeAreaOf?.() ?? NO_INSETS } } : {}),
         ...options?.host,
-        dialogPresenter:
-          options?.host?.dialogPresenter ??
-          (topLayer
-            ? createTopLayerDialogPresenter(topLayer, undefined, {
-                safeAreaInsets: () => safeAreaOf?.() ?? { top: 0, right: 0, bottom: 0, left: 0 },
-              })
-            : undefined),
         onTitle,
       },
     });

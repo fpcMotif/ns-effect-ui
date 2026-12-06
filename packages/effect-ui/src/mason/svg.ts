@@ -17,7 +17,8 @@ import {
   PATH_QUAD,
   pathCommands,
 } from '@triniwiz/nativescript-masonkit/svg-path-commands.js';
-import type { ElementConstructor } from './elements.js';
+import type { ElementConstructor, MasonNode } from './elements.js';
+import { makeAttrStore, type Extension } from './extension.js';
 
 /** Tags whose geometry the scene builder draws (plus `a`, drawn as a group). */
 export const SVG_TAGS: ReadonlySet<string> = new Set([
@@ -1063,4 +1064,61 @@ export function createSvgElementClass(): ElementConstructor {
   CSSType('svg')(MasonSvgElement);
   SvgElementClass = MasonSvgElement as unknown as ElementConstructor;
   return SvgElementClass;
+}
+
+/**
+ * `<svg>` for `MasonHost`. The subtree stays in the logical tree; the
+ * outermost `<svg>` redraws from it at commit.
+ */
+export function svgExtension(): Extension {
+  return {
+    elements: () => ({ svg: createSvgElementClass() }),
+    make: (host) => {
+      const attrs = makeAttrStore();
+      const dirty = new Set<NSView>();
+      const isSvg = (node: MasonNode | undefined): node is NSView =>
+        host.isElement(node) && host.tagOf(node) === 'svg';
+      const insideSvg = (node: MasonNode): boolean => {
+        for (let cur = host.parentOf(node); cur !== undefined; cur = host.parentOf(cur)) {
+          if (isSvg(cur)) return true;
+        }
+        return false;
+      };
+      const markOutermost = (node: MasonNode): void => {
+        let svg: NSView | undefined;
+        for (let cur: MasonNode | undefined = node; cur !== undefined; cur = host.parentOf(cur)) {
+          if (isSvg(cur)) svg = cur;
+        }
+        if (svg !== undefined) dirty.add(svg);
+      };
+      return {
+        ownsChildren: (tag) => SVG_TAGS.has(tag),
+        setAttr: (view, tag, name, value) => {
+          if (!SVG_TAGS.has(tag) && !insideSvg(view)) return false;
+          attrs.set(view, name, value);
+          markOutermost(view);
+          return tag !== 'svg';
+        },
+        inserted: markOutermost,
+        childrenChanged: markOutermost,
+        removed: (view) => {
+          dirty.delete(view);
+        },
+        commit: () => {
+          for (const svg of dirty) {
+            if (insideSvg(svg)) continue;
+            setSvgTree(
+              svg,
+              collectSvgTree<MasonNode>(svg, {
+                tagOf: host.tagOf,
+                attrsOf: attrs.get,
+                childrenOf: host.childrenOf,
+              }),
+            );
+          }
+          dirty.clear();
+        },
+      };
+    },
+  };
 }

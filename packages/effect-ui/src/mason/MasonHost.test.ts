@@ -374,3 +374,82 @@ describe('MasonHost (HTML-compatible NativeScript host)', () => {
     );
   });
 });
+
+describe('MasonHost extensions', () => {
+  const mockElement = (tag: string) => createMockMasonView(tag) as unknown as NSView;
+
+  it('attaches <select> and <dialog> children inline when no extension owns them', () => {
+    const host = MasonHost.makeHost({ createElement: mockElement, extensions: [] });
+    const root = createMockMasonView('div');
+    const select = host.createElement('select');
+    const option = host.createElement('option');
+    const dialog = host.createElement('dialog');
+    host.insertBefore(select, option, undefined);
+    host.insertBefore(root as unknown as NSView, select, undefined);
+    host.insertBefore(root as unknown as NSView, dialog, undefined);
+
+    expect((select as unknown as typeof root).nativeChildren).toEqual([option]);
+    expect(root.nativeChildren).toEqual([select, dialog]);
+  });
+
+  it("runs an extension's hooks for the elements it owns", () => {
+    const calls: Array<string> = [];
+    const host = MasonHost.makeHost({
+      createElement: mockElement,
+      extensions: [
+        {
+          make: (ext) => ({
+            created: (_, tag) => calls.push(`created ${tag}`),
+            ownsChildren: (tag) => tag === 'chart',
+            setAttr: (_, tag, name) => tag === 'chart' && name === 'data',
+            inserted: (node) => calls.push(`inserted ${ext.tagOf(node)}`),
+            childrenChanged: (parent) => calls.push(`childrenChanged ${ext.tagOf(parent)}`),
+            removed: (_, tag) => calls.push(`removed ${tag}`),
+            commit: () => calls.push('commit'),
+          }),
+        },
+      ],
+    });
+    const chart = host.createElement('chart');
+    const bar = host.createElement('bar');
+    host.insertBefore(chart, bar, undefined);
+    host.setAttr(chart, 'data', '1,2,3');
+    host.setAttr(chart, 'title', 'Sales');
+    host.commit?.();
+    host.remove(chart);
+
+    const view = chart as unknown as ReturnType<typeof createMockMasonView>;
+    expect(view.nativeChildren).toEqual([]);
+    expect(host.parentOf(bar)).toBe(chart);
+    expect(view['data']).toBeUndefined();
+    expect(view['title']).toBe('Sales');
+    expect(calls).toEqual(['created chart', 'created bar', 'inserted bar', 'commit', 'removed chart', 'removed bar']);
+  });
+
+  it('tells extensions about the parent a moved node left', () => {
+    const changed: Array<unknown> = [];
+    const host = MasonHost.makeHost({
+      createElement: mockElement,
+      extensions: [{ make: () => ({ childrenChanged: (parent) => changed.push(parent) }) }],
+    });
+    const from = host.createElement('div');
+    const to = host.createElement('div');
+    const child = host.createElement('span');
+    host.insertBefore(from, child, undefined);
+    host.insertBefore(to, child, undefined);
+
+    expect(changed).toEqual([from]);
+    expect(host.parentOf(child)).toBe(to);
+  });
+
+  it('leaves <select> out of the accessibility tree without the select extension', () => {
+    const host = MasonHost.makeHost({ createElement: mockElement, extensions: [] });
+    const plain = host.createElement('select') as unknown as Record<string, unknown>;
+    const withExtension = MasonHost.makeHost({ createElement: mockElement }).createElement(
+      'select',
+    ) as unknown as Record<string, unknown>;
+
+    expect(plain['accessibilityRole']).toBeUndefined();
+    expect(withExtension['accessibilityRole']).toBe('button');
+  });
+});

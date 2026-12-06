@@ -13,6 +13,7 @@ import {
   applySheetPresentation,
   parseSheetOptionsFromAttributes,
 } from '../sheet/index.js';
+import type { SafeAreaInsets } from './extension.js';
 import { restoreInlineProperties } from './styles.js';
 
 const IOS_OVER_FULL_SCREEN = 5;
@@ -252,12 +253,7 @@ export interface TopLayerOptions {
   readonly onActiveChange?: ((active: boolean) => void) | undefined;
 }
 
-export interface SafeAreaInsets {
-  readonly top: number;
-  readonly right: number;
-  readonly bottom: number;
-  readonly left: number;
-}
+export type { SafeAreaInsets };
 
 const NO_INSETS: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 

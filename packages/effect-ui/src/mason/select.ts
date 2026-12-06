@@ -3,7 +3,9 @@
  * opens the platform's action picker on tap. `<option>` / `<optgroup>`
  * children stay in the logical tree only.
  */
-import { Dialogs } from '@nativescript/core';
+import { Dialogs, type View as NSView } from '@nativescript/core';
+import type { MasonNode, MasonTextNode } from './elements.js';
+import type { Extension } from './extension.js';
 
 export interface SelectOption {
   readonly value: string;
@@ -90,4 +92,83 @@ export async function presentSelectPicker(
   });
   const n = labels.indexOf(picked);
   return n >= 0 ? choices[n]!.i : undefined;
+}
+
+type SelectView = NSView & Record<string, unknown>;
+
+/** `<select>`, `<optgroup>` and `<datalist>` for `MasonHost`. */
+export function selectExtension(): Extension {
+  return {
+    make: (host) => {
+      const labels = new Map<NSView, MasonTextNode>();
+      const tree: SelectTree<MasonNode> = {
+        childrenOf: host.childrenOf,
+        tagOf: host.tagOf,
+        textOf: host.textOf,
+        attrOf: (node, name) => (host.isElement(node) ? (node as SelectView)[name] : undefined),
+      };
+
+      const refresh = (select: NSView): void => {
+        const label = labels.get(select);
+        if (!label) return;
+        const opts = collectSelectOptions<MasonNode>(select, tree);
+        const index = selectedIndex(opts, (select as SelectView)['value']);
+        const text = index >= 0 ? opts[index]!.label : '';
+        if (label.data !== `${text} \u25BE`) label.data = `${text} \u25BE`;
+        const anyView = select as SelectView;
+        if (anyView['aria-label'] == null && anyView['accessibilityLabel'] !== text) {
+          anyView['accessibilityLabel'] = text;
+        }
+      };
+
+      const open = (select: NSView): void => {
+        const anySelect = select as SelectView;
+        if (anySelect['disabled'] !== undefined) return;
+        const opts = collectSelectOptions<MasonNode>(select, tree);
+        const title = anySelect['aria-label'];
+        void presentSelectPicker(opts, typeof title === 'string' ? title : undefined).then((index) => {
+          if (index === undefined) return;
+          if (anySelect['value'] === opts[index]!.value) return;
+          host.events.setSuppressing(true);
+          try {
+            anySelect['value'] = opts[index]!.value;
+          } finally {
+            host.events.setSuppressing(false);
+          }
+          refresh(select);
+          host.events.emitControlEdit(select);
+        });
+      };
+
+      return {
+        created: (select, tag) => {
+          if (tag !== 'select') return;
+          const label = host.createText('');
+          const labelView = host.createElement('span') as NSView & {
+            insertBefore?: (child: unknown, ref: unknown) => void;
+          };
+          labelView.insertBefore?.(label, null);
+          (select as NSView & { insertBefore?: (child: unknown, ref: unknown) => void }).insertBefore?.(
+            labelView,
+            null,
+          );
+          labels.set(select, label);
+          if (typeof select.on === 'function') select.on('click', () => open(select));
+          const anySelect = select as SelectView;
+          anySelect['accessible'] = true;
+          anySelect['accessibilityRole'] = 'button';
+        },
+        ownsChildren: (tag) => tag === 'select' || tag === 'optgroup' || tag === 'datalist',
+        controlledWritten: (view, _tag, name) => {
+          if (name === 'value' && labels.has(view)) refresh(view);
+        },
+        removed: (view) => {
+          labels.delete(view);
+        },
+        commit: () => {
+          for (const select of labels.keys()) refresh(select);
+        },
+      };
+    },
+  };
 }

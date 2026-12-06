@@ -200,7 +200,6 @@ const TAG_ROLES: Readonly<Record<string, string>> = {
   button: 'button',
   summary: 'button',
   a: 'link',
-  select: 'button',
 };
 
 const ARIA_ROLES: Readonly<Record<string, string>> = {

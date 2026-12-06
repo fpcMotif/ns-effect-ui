@@ -8,7 +8,8 @@
  */
 import { CSSType, ImageSource, knownFolders, Placeholder, type View as NSView } from '@nativescript/core';
 import { Div } from '@triniwiz/nativescript-masonkit';
-import type { ElementConstructor } from './elements.js';
+import type { ElementConstructor, MasonNode } from './elements.js';
+import { makeAttrStore, type Extension } from './extension.js';
 
 export interface VideoSource {
   readonly src: string;
@@ -715,4 +716,58 @@ export function createVideoElementClass(): ElementConstructor {
   CSSType('video')(MasonVideoElement);
   VideoElementClass = MasonVideoElement as unknown as ElementConstructor;
   return VideoElementClass;
+}
+
+/**
+ * `<video>` for `MasonHost`. `<source>` children stay in the logical tree; the
+ * element gets them at commit.
+ */
+export function videoExtension(): Extension {
+  return {
+    elements: () => ({ video: createVideoElementClass() }),
+    make: (host) => {
+      const attrs = makeAttrStore();
+      const dirty = new Set<NSView>();
+      const isVideo = (node: MasonNode | undefined): node is NSView =>
+        host.isElement(node) && host.tagOf(node) === 'video';
+      const markVideo = (node: MasonNode): void => {
+        if (isVideo(node)) dirty.add(node);
+        const parent = host.parentOf(node);
+        if (isVideo(parent)) dirty.add(parent);
+      };
+      return {
+        ownsChildren: (tag) => tag === 'video',
+        setAttr: (view, tag, name, value) => {
+          if (tag !== 'source') return false;
+          attrs.set(view, name, value);
+          markVideo(view);
+          return false;
+        },
+        inserted: markVideo,
+        childrenChanged: (parent) => {
+          if (isVideo(parent)) dirty.add(parent);
+        },
+        removed: (view) => {
+          dirty.delete(view);
+        },
+        commit: () => {
+          for (const video of dirty) {
+            const sources = host
+              .childrenOf(video)
+              .filter((c) => host.isElement(c) && host.tagOf(c) === 'source')
+              .map((c) => {
+                const a = attrs.get(c);
+                return {
+                  src: a['src'] ? host.resolveAssetUrl(a['src'], 'source', 'src') : '',
+                  ...(a['type'] ? { type: a['type'] } : {}),
+                };
+              })
+              .filter((source) => source.src !== '');
+            setVideoSources(video, sources);
+          }
+          dirty.clear();
+        },
+      };
+    },
+  };
 }
