@@ -107,8 +107,10 @@ function ensureAppKitClasses(): void {
 
   class ClickableNSView extends NSViewCls {
     _onClick?: () => void;
+    _onPointerPress?: () => void;
     _onFocusChange?: (focused: boolean) => void;
     _isFocused = false;
+    _focusVisible = false;
     _baseBorderWidth = 0;
     _baseBorderColor: any = null;
     get isFlipped() {
@@ -122,12 +124,13 @@ function ensureAppKitClasses(): void {
     }
     becomeFirstResponder() {
       this._isFocused = true;
-      this._applyFocusVisuals(true);
+      this._applyFocusVisuals(this._focusVisible);
       this._onFocusChange?.(true);
       return true;
     }
     resignFirstResponder() {
       this._isFocused = false;
+      this._focusVisible = false;
       this._applyFocusVisuals(false);
       this._onFocusChange?.(false);
       return true;
@@ -138,7 +141,7 @@ function ensureAppKitClasses(): void {
         if (!layer) return;
         if (focused) {
           const accent = g('NSColor').controlAccentColor;
-          layer.borderWidth = 3;
+          layer.borderWidth = 2;
           layer.borderColor = accent.CGColor;
         } else {
           layer.borderWidth = this._baseBorderWidth;
@@ -150,11 +153,8 @@ function ensureAppKitClasses(): void {
     }
     mouseDown(_event: any) {
       if (this.layer) this.layer.opacity = 0.72;
-      try {
-        this.window?.makeFirstResponder(this);
-      } catch {
-        // Ignore
-      }
+      this._focusVisible = false;
+      this._onPointerPress?.();
     }
     mouseUp(_event: any) {
       if (this.layer) this.layer.opacity = 1.0;
@@ -490,8 +490,18 @@ export function makeMacosHost(options: {
   const rootContainer = createMacosElementNode('div');
   const activeDialogs = new Set<MacosNode>();
   const focusOrderByWindow = new Map<any, Array<{ node: MacosNode; view: any }>>();
-  const focusedNodeByWindow = new Map<any, MacosNode>();
+  const focusedNodeByWindow = new Map<any, { node: MacosNode; showRing: boolean }>();
   let lastTitle: string | undefined;
+
+  const isSameObjC = (a: any, b: any): boolean => {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    try {
+      return Boolean(a.isEqual?.(b));
+    } catch {
+      return false;
+    }
+  };
 
   const setInputContainerFocus = (view: any, focused: boolean): void => {
     try {
@@ -499,7 +509,7 @@ export function makeMacosHost(options: {
       const layer = view.layer;
       if (!layer) return;
       if (focused) {
-        layer.borderWidth = 3;
+        layer.borderWidth = 2;
         layer.borderColor = g('NSColor').controlAccentColor.CGColor;
       } else {
         layer.borderWidth = view._baseBorderWidth ?? 0;
@@ -510,11 +520,77 @@ export function makeMacosHost(options: {
     }
   };
 
+  const deleteTrackedFocus = (win: any): { node: MacosNode; showRing: boolean } | undefined => {
+    if (!win) return undefined;
+    let prev: { node: MacosNode; showRing: boolean } | undefined;
+    for (const [k, v] of focusedNodeByWindow) {
+      if (isSameObjC(k, win)) {
+        prev = v;
+        focusedNodeByWindow.delete(k);
+      }
+    }
+    return prev;
+  };
+
+  const getTrackedFocus = (win: any): { node: MacosNode; showRing: boolean } | undefined => {
+    if (!win) return undefined;
+    for (const [k, v] of focusedNodeByWindow) {
+      if (isSameObjC(k, win)) return v;
+    }
+    return undefined;
+  };
+
+  const clearNodeFocusVisual = (node: MacosNode): void => {
+    const view = node.nsView;
+    if (!view) return;
+    if (node.nsInput) {
+      setInputContainerFocus(view, false);
+    } else {
+      view._isFocused = false;
+      view._focusVisible = false;
+      view._applyFocusVisuals?.(false);
+    }
+  };
+
+  const setTrackedFocus = (win: any, node: MacosNode, showRing: boolean): void => {
+    if (!win) return;
+    const prev = deleteTrackedFocus(win);
+    if (prev && prev.node !== node) {
+      clearNodeFocusVisual(prev.node);
+    }
+    focusedNodeByWindow.set(win, { node, showRing });
+  };
+
+  const clearWindowFocus = (win: any): void => {
+    if (!win) return;
+    const prev = deleteTrackedFocus(win);
+    if (prev) clearNodeFocusVisual(prev.node);
+    for (const [k, list] of focusOrderByWindow) {
+      if (!isSameObjC(k, win)) continue;
+      for (const item of list) {
+        if (item.node.nsView && (item.node.nsView._isFocused || item.node.nsView._focusVisible)) {
+          clearNodeFocusVisual(item.node);
+        }
+      }
+    }
+  };
+
   const ensureNSView = (node: MacosNode, isClickable: boolean): any => {
     if (node.nsView) return node.nsView;
     const view = isClickable ? ClickableNSViewCtor.new() : FlippedNSViewCtor.new();
     view.wantsLayer = true;
     if (isClickable) {
+      view._onPointerPress = () => {
+        const win = view.window;
+        clearWindowFocus(win);
+        try {
+          if (win && win.firstResponder && !isSameObjC(win.firstResponder, win)) {
+            win.makeFirstResponder(null);
+          }
+        } catch {
+          // Ignore
+        }
+      };
       view._onClick = () => {
         if (node.tag === 'button' && node.attrs['type'] === 'submit') {
           const form = findAncestorTag(node, 'form');
@@ -526,7 +602,14 @@ export function makeMacosHost(options: {
         fireBubble(node, 'click', {});
       };
       view._onFocusChange = (focused: boolean) => {
-        if (focused && view.window) focusedNodeByWindow.set(view.window, node);
+        const win = view.window;
+        if (win) {
+          if (focused) {
+            setTrackedFocus(win, node, Boolean(view._focusVisible));
+          } else if (getTrackedFocus(win)?.node === node) {
+            deleteTrackedFocus(win);
+          }
+        }
         fireBubble(node, focused ? 'focus' : 'blur', {});
       };
     }
@@ -553,14 +636,14 @@ export function makeMacosHost(options: {
       const baseBorderColor = style.borderColor ? toNSColor(style.borderColor).CGColor : null;
       view._baseBorderWidth = style.borderWidth;
       view._baseBorderColor = baseBorderColor;
-      const isTrackedFocused = (() => {
+      const isTrackedFocusRing = (() => {
         for (const tracked of focusedNodeByWindow.values()) {
-          if (tracked === node) return true;
+          if (tracked.node === node && tracked.showRing) return true;
         }
         return false;
       })();
-      if (view._isFocused || isTrackedFocused) {
-        layer.borderWidth = 3;
+      if (isTrackedFocusRing || (node.tag === 'input' && view._isFocused) || view._focusVisible) {
+        layer.borderWidth = 2;
         layer.borderColor = g('NSColor').controlAccentColor.CGColor;
       } else {
         layer.borderWidth = style.borderWidth;
@@ -578,9 +661,10 @@ export function makeMacosHost(options: {
           origin: { x: 0, y: 0 },
           size: { width: rect.width, height: rect.height },
         });
-        tf.isEditable = true;
-        tf.isSelectable = true;
-        tf.isBordered = false;
+        tf.editable = true;
+        tf.selectable = true;
+        tf.bordered = false;
+        tf.bezeled = false;
         tf.drawsBackground = false;
         tf.focusRingType = 1; // NSFocusRingTypeNone (drawn cleanly on outer rounded border)
         const del = InputDelegateCtor.new();
@@ -590,7 +674,14 @@ export function makeMacosHost(options: {
         };
         del._onFocusChange = (focused: boolean) => {
           setInputContainerFocus(view, focused);
-          if (focused && view.window) focusedNodeByWindow.set(view.window, node);
+          const win = view.window;
+          if (win) {
+            if (focused) {
+              setTrackedFocus(win, node, true);
+            } else if (getTrackedFocus(win)?.node === node) {
+              deleteTrackedFocus(win);
+            }
+          }
           fireBubble(node, focused ? 'focus' : 'blur', {});
         };
         tf.delegate = del;
@@ -741,6 +832,9 @@ export function makeMacosHost(options: {
     if (!win) return;
     const list: Array<{ node: MacosNode; view: any }> = [];
     collectFocusable(root, list, allowDialog);
+    for (const k of [...focusOrderByWindow.keys()]) {
+      if (isSameObjC(k, win)) focusOrderByWindow.delete(k);
+    }
     focusOrderByWindow.set(win, list);
     try {
       win.autorecalculatesKeyViewLoop = false;
@@ -757,16 +851,6 @@ export function makeMacosHost(options: {
       }
     } catch {
       // Ignore
-    }
-  };
-
-  const isSameObjC = (a: any, b: any): boolean => {
-    if (!a || !b) return false;
-    if (a === b) return true;
-    try {
-      return Boolean(a.isEqual?.(b));
-    } catch {
-      return false;
     }
   };
 
@@ -803,11 +887,10 @@ export function makeMacosHost(options: {
         }
       }
       // Check tracked focused node for this window (covers transient field-editor states)
-      for (const [k, tracked] of focusedNodeByWindow) {
-        if (isSameObjC(k, win)) {
-          const idx = list.findIndex((item) => item.node === tracked);
-          if (idx >= 0) return idx;
-        }
+      const tracked = getTrackedFocus(win);
+      if (tracked) {
+        const idx = list.findIndex((item) => item.node === tracked.node);
+        if (idx >= 0) return idx;
       }
       // Fallback: check our tracked _isFocused flag on outer NSView
       for (let i = 0; i < list.length; i++) {
@@ -825,22 +908,19 @@ export function makeMacosHost(options: {
     nextIdx: number,
   ): void => {
     if (nextIdx < 0 || nextIdx >= list.length) return;
-    // Clear any stale _isFocused border across the window first
-    for (const item of list) {
-      if (item.node.nsInput && item.node.nsView?._isFocused) {
-        setInputContainerFocus(item.node.nsView, false);
-      } else if (item.node.nsView?._isFocused && item.node.nsView?._applyFocusVisuals) {
-        item.node.nsView._isFocused = false;
-        item.node.nsView._applyFocusVisuals(false);
-      }
-    }
+    // Clear any stale focus borders across the window first
+    clearWindowFocus(win);
     const target = list[nextIdx]!;
-    focusedNodeByWindow.set(win, target.node);
+    if (target.node.nsView && !target.node.nsInput) {
+      target.node.nsView._focusVisible = true;
+    }
+    setTrackedFocus(win, target.node, true);
     win.makeFirstResponder(target.view);
     if (target.node.nsInput && target.node.nsView) {
       setInputContainerFocus(target.node.nsView, true);
     } else if (target.node.nsView?._applyFocusVisuals) {
       target.node.nsView._isFocused = true;
+      target.node.nsView._focusVisible = true;
       target.node.nsView._applyFocusVisuals(true);
     }
     const scrollViewTarget = target.node.nsView ?? target.view;
@@ -959,6 +1039,10 @@ export function makeMacosHost(options: {
         del._onClose = () => {
           if (activeDialogs.has(dlg)) {
             activeDialogs.delete(dlg);
+            for (const k of [...focusOrderByWindow.keys()]) {
+              if (isSameObjC(k, panel)) focusOrderByWindow.delete(k);
+            }
+            deleteTrackedFocus(panel);
             dlg.dialogWindow = undefined;
             fireBubble(dlg, 'cancel', { cancelable: true });
           }
@@ -977,11 +1061,11 @@ export function makeMacosHost(options: {
           panel.center();
           panel.makeKeyAndOrderFront(null);
         }
-        // Automatically focus the first text input (or first control) inside the modal sheet
+        // Automatically focus the first text input inside the modal sheet
         const dlgList = getFocusListForWindow(panel);
-        if (dlgList.length > 0) {
-          const inputIdx = dlgList.findIndex((item) => Boolean(item.node.nsInput));
-          focusEntry(panel, dlgList, inputIdx >= 0 ? inputIdx : 0);
+        const inputIdx = dlgList.findIndex((item) => Boolean(item.node.nsInput));
+        if (inputIdx >= 0) {
+          focusEntry(panel, dlgList, inputIdx);
         }
       } else if (wantOpen && isOpen && dlg.dialogWindow) {
         const pal = dark ? darkPalette : lightPalette;
@@ -997,8 +1081,10 @@ export function makeMacosHost(options: {
         const panel = dlg.dialogWindow;
         dlg.dialogWindow = undefined;
         if (panel) {
-          focusOrderByWindow.delete(panel);
-          focusedNodeByWindow.delete(panel);
+          for (const k of [...focusOrderByWindow.keys()]) {
+            if (isSameObjC(k, panel)) focusOrderByWindow.delete(k);
+          }
+          deleteTrackedFocus(panel);
           const hostWin = options.getHostWindow();
           try {
             if (hostWin) {
@@ -1148,7 +1234,7 @@ export function makeMacosHost(options: {
     rootContainer,
     relayout,
     handleKeyEvent,
-    getFocusRingOrder: (win) => focusOrderByWindow.get(win ?? options.getHostWindow()) ?? [],
+    getFocusRingOrder: (win) => getFocusListForWindow(win ?? options.getHostWindow()),
     getActiveDialogs: () => activeDialogs,
     dispose: () => {
       for (const dlg of activeDialogs) {
@@ -1160,6 +1246,7 @@ export function makeMacosHost(options: {
       }
       activeDialogs.clear();
       focusOrderByWindow.clear();
+      focusedNodeByWindow.clear();
     },
   };
 }

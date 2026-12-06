@@ -17,6 +17,7 @@ import {
   type LinuxHostBackend,
   type LinuxWidgetItem,
 } from './linux/index.js';
+import { lightPalette, resolveMacosStyle } from './macos/styles.js';
 import { AppLifecycle, Clipboard, DeviceInfo, Haptics } from './platform/index.js';
 import {
   WindowsHost,
@@ -276,5 +277,23 @@ describe('LinuxHost + LinuxPlatformLayer', () => {
     expect(result.info.isNative).toBe(true);
     expect(result.copied).toBe('linux-gtk4-effect-ui');
     expect(['light', 'dark']).toContain(result.appearance);
+  });
+});
+
+describe('Desktop style parity (<input type="hidden">)', () => {
+  it('hides <input type="hidden"> so @effect/ui-kit Switch form inputs never paint inside the track', () => {
+    const hidden = resolveMacosStyle('input', 'w-full border', { type: 'hidden', name: 'haptics', value: 'on' }, lightPalette.foreground, false);
+    expect(hidden.display).toBe('none');
+    expect(hidden.width).toBe(0);
+    expect(hidden.height).toBe(0);
+    expect(hidden.borderWidth).toBe(0);
+    expect(hidden.backgroundColor).toBeUndefined();
+
+    const hiddenUpper = resolveMacosStyle('input', '', { type: 'HIDDEN' }, lightPalette.foreground, true);
+    expect(hiddenUpper.display).toBe('none');
+
+    const textInput = resolveMacosStyle('input', '', { type: 'text' }, lightPalette.foreground, false);
+    expect(textInput.display).not.toBe('none');
+    expect(textInput.height).toBe(38);
   });
 });

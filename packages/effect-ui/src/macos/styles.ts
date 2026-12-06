@@ -168,7 +168,7 @@ export function resolveMacosStyle(
     style.color = pal.foreground;
   }
 
-  if (attrs['hidden'] !== undefined) {
+  if (attrs['hidden'] !== undefined || (tag === 'input' && attrs['type']?.toLowerCase() === 'hidden')) {
     style.display = 'none';
   }
 
@@ -350,6 +350,19 @@ export function resolveMacosStyle(
   // Inline labels/pills shouldn't stretch to full width unless explicitly requested.
   if (isInlineText && !classes.includes('w-full') && style.flexGrow === 0) {
     style.fullWidth = false;
+  }
+
+  // Hidden elements and `<input type="hidden">` must never lay out or render
+  // (e.g. `@effect/ui-kit/Switch` inserts `<input type="hidden">` inside the track).
+  if (attrs['hidden'] !== undefined || (tag === 'input' && attrs['type']?.toLowerCase() === 'hidden')) {
+    style.display = 'none';
+    style.width = 0;
+    style.height = 0;
+    style.fullWidth = false;
+    style.borderWidth = 0;
+    style.borderColor = undefined;
+    style.backgroundColor = undefined;
+    return style;
   }
 
   return style;
