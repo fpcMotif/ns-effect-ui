@@ -2,6 +2,13 @@
 
 All notable changes to `@nstudio/nativescript-effect-ui` are documented here.
 
+## 0.1.5 (2026-12-04)
+
+### Desktop hosts (`@nstudio/nativescript-effect-ui/macos`, `/windows`, `/linux`)
+
+- `<input type="hidden">` resolves to `display: 'none'` with zero box geometry in the shared desktop style resolver, matching `MasonHost`, so `@effect/ui-kit` controls with a `name` (such as `Switch`) no longer render a visible input field inside the switch track.
+- `MacosHost`: clicking a button or interactive row no longer paints a persistent blue focus ring (`controlAccentColor` border is now reserved for keyboard Tab navigation and active text inputs), fixed `NSWindow` ObjC wrapper equality in focus tracking so multiple buttons never stay highlighted at once, and disabled the native `NSTextField` inner bezel (`bezeled = false`, `bordered = false`) so text inputs render with a single clean rounded border on macOS 26.
+
 ## 0.1.4 (2026-12-01)
 
 ### Sheet (`@nstudio/nativescript-effect-ui/sheet`)
