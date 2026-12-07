@@ -2,7 +2,7 @@
 
 All notable changes to `@nstudio/nativescript-effect-ui` are documented here.
 
-## Unreleased
+## 0.1.6 (2026-12-06)
 
 ### Mason (`@nstudio/nativescript-effect-ui/mason`)
 
@@ -10,6 +10,22 @@ All notable changes to `@nstudio/nativescript-effect-ui` are documented here.
 - New `MakeHostOptions.topLayer`: the MasonKit root `<dialog>` presents into. `run` provides its own; custom roots (`createRoot`, `mount`) can pass one.
 - `getDefaultElementRegistry()` and `createMasonElement()` no longer include `svg` and `video`; their element classes come from `svgExtension` and `videoExtension`.
 - Moving a node between parents now redraws the `<svg>` or `<video>` it left.
+- Hardened event dispatch, controlled input sync/reset, iOS tap-to-dismiss gesture retention/teardown, Android reduced-motion detection, dynamic iOS default locale resolution, Android API 35+ fullscreen modal window inset handling, iOS `UIScene` window lookup + live theme sync on `WindowTopLayer`, `<video>` main-queue KVO dispatch & disposal, `<svg>` modern CSS color conversion & iOS `NSMutableArray` dash patterns, and dirty-tracked `<select>` refreshes.
+
+### Native vocabulary, kit & PostCSS
+
+- `NativeHost` & `NativeCommand`: added controlled input revert/reset, listener cleanup on removal/dispose, `className` swap reset, `scroll` event on `scrollView` with `ScrollTo`/`scrollTo`, expanded `Animate` options (`scale`, `translate`, `delay`, `curve`) with sync-throw protection and interruption cancellation.
+- `Keyboard`: replaced Android `setOnApplyWindowInsetsListener` with non-destructive `ViewTreeObserver.OnGlobalLayoutListener` + `ViewCompat.getRootWindowInsets` (subtracting `navigationBars`), added iOS key-window height + dedup, and wrapped Android dismiss in `Effect.tryPromise`.
+- `Motion`: always resets Android `startDelay`, deduplicates `loaded` listeners, respects iOS reduced motion, and guards `view.animate` sync throws.
+- `VirtualList`: added O(1) uniform-height fast path and pruned stale measured heights / clamped scroll offset on `setCount`.
+- `Clipboard` & `Crash`: guarded empty iOS/Android clipboards, scoped desktop clipboard fallback per layer, handled bare `Cause` values, added inline flex styles on HTML crash fallback, and wrapped NativeScript crash fallback in `scrollView`.
+- `PostCSS`: made `Once` async, flattened arbitrary-depth nested `@media`, added single-side and two-value logical property rewrites, and guarded against duplicate declaration restoration.
+
+### Desktop hosts (`@nstudio/nativescript-effect-ui/macos`, `/windows`, `/linux`)
+
+- Memoized `measureNode` per layout pass across macOS, Windows, and Linux hosts (eliminating `O(2^depth)` re-measurement).
+- `MacosHost`: added standard macOS `Edit` menu (`Cmd+X/C/V/A`), dynamic `NSTextField` height, HTML-default `<button>` form submit with `{ fields, entries }`, and controlled input revert.
+- `LinuxHost`: preserved GTK4 dialog `close-request` across updates and scoped dialog stylesheets per dialog window so dialogs no longer clobber main window CSS.
 
 ## 0.1.5 (2026-12-04)
 

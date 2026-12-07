@@ -1,6 +1,6 @@
 {
   "name": "@nstudio/nativescript-effect-ui",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "type": "module",
   "license": "MIT",
   "description": "NativeScript hosts for iOS, Android, macOS, Windows, and Linux plus platform Effect services for @effect/ui",
