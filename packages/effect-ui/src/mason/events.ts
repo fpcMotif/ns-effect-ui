@@ -47,6 +47,7 @@ export interface EventController {
   ) => boolean;
   readonly requestFormSubmit: (node: NSView) => boolean;
   readonly setSuppressing: (on: boolean) => void;
+  readonly syncReportedValue: (node: NSView, value: string) => void;
   /** Reports a value the host changed for the user (e.g. a picker choice) as `input` then `change`. */
   readonly emitControlEdit: (node: NSView) => void;
   readonly isSuppressing: () => boolean;
@@ -79,12 +80,7 @@ function readInputState(node: NSView) {
 function buildControlPayload(node: NSView, event: Record<string, unknown> | undefined) {
   const tag = getTagName(node);
   const { value, checked } = readInputState(node);
-  const eventVal =
-    event && typeof event['value'] === 'string'
-      ? event['value']
-      : event && typeof event['data'] === 'string' && tag !== 'input'
-        ? value
-        : value;
+  const eventVal = event && typeof event['value'] === 'string' ? event['value'] : value;
   const inputType = typeof event?.['inputType'] === 'string' ? event['inputType'] : '';
   const composing = event?.['isComposing'] === true;
 
@@ -116,7 +112,7 @@ function collectFormFields(
       const tag = getTagName(node);
       const anyNode = node as unknown as Record<string, unknown>;
       const name = typeof anyNode['name'] === 'string' ? anyNode['name'] : '';
-      const disabled = anyNode['disabled'] !== undefined || node.isEnabled === false;
+      const disabled = (anyNode['disabled'] !== undefined && anyNode['disabled'] !== false) || node.isEnabled === false;
       if (name && !disabled && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
         const type = String(anyNode['type'] ?? 'text').toLowerCase();
         if (type === 'checkbox' || type === 'radio') {
@@ -151,11 +147,13 @@ export function createEventController(
   const anchorWired = new WeakSet<NSView>();
   /** The value each text control last reported, so duplicate native notifications dispatch once. */
   const reportedValues = new WeakMap<NSView, string>();
+  const dispatchedEvents = new WeakMap<object, Set<string>>();
+  const preventedEvents = new WeakSet<object>();
   let suppressing = false;
 
   const isNodeDisabled = (node: NSView): boolean => {
     const anyNode = node as unknown as Record<string, unknown>;
-    return anyNode['disabled'] !== undefined || node.isEnabled === false;
+    return (anyNode['disabled'] !== undefined && anyNode['disabled'] !== false) || node.isEnabled === false;
   };
 
   /**
@@ -332,7 +330,7 @@ export function createEventController(
       // The element's own click handler is registered after this listener;
       // its preventDefault is only visible once it has run.
       queueMicrotask(() => {
-        if (event?.['defaultPrevented'] === true) return;
+        if (event?.['defaultPrevented'] === true || (event !== undefined && preventedEvents.has(event))) return;
         const entry = entries.get(node);
         if (entry?.handlers['click'] !== undefined && entry.options['click']?.preventDefault === 'always') return;
         navigate(href);
@@ -349,20 +347,15 @@ export function createEventController(
       node.on('click', (rawEvent) => {
         const event = rawEvent as unknown as Record<string, unknown> | undefined;
         if (isNodeDisabled(node)) return;
-        const entry = entries.get(node);
-        // Only synthesize form submit when the button is a submit button and
-        // didn't already have a click handler that consumed it with preventDefault.
         const btnType = String((node as unknown as Record<string, unknown>)['type'] ?? 'submit').toLowerCase();
         if (btnType !== 'submit') return;
-        let prevented = false;
-        if (entry?.handlers['click'] !== undefined) {
-          // Click listener itself handles dispatch; we only submit if not prevented.
-          const prev = entry.options['click']?.preventDefault;
-          if (prev === 'always' || prev === true) prevented = true;
-        }
-        if (!prevented && event?.['defaultPrevented'] !== true) {
+        queueMicrotask(() => {
+          if (isNodeDisabled(node)) return;
+          if (event?.['defaultPrevented'] === true || (event !== undefined && preventedEvents.has(event))) return;
+          const entry = entries.get(node);
+          if (entry?.handlers['click'] !== undefined && entry.options['click']?.preventDefault === 'always') return;
           requestFormSubmit(node);
-        }
+        });
       });
     }
   };
@@ -395,11 +388,17 @@ export function createEventController(
         node.on(name, (rawEvent) => {
           const event = rawEvent as unknown as Record<string, unknown> | undefined;
           if (isNodeDisabled(node)) return;
-          // Prevent MasonKit parent click listeners from double-firing once handled.
-          if (typeof event?.['stopPropagation'] === 'function') {
-            (event['stopPropagation'] as () => void)();
+          if (event !== undefined) {
+            let seen = dispatchedEvents.get(event);
+            if (seen?.has(name)) return;
+            if (seen === undefined) {
+              seen = new Set();
+              dispatchedEvents.set(event, seen);
+            }
+            seen.add(name);
           }
           const prevent = () => {
+            if (event !== undefined) preventedEvents.add(event);
             if (typeof event?.['preventDefault'] === 'function') {
               (event['preventDefault'] as () => void)();
             }
@@ -475,6 +474,9 @@ export function createEventController(
     requestFormSubmit,
     setSuppressing(on) {
       suppressing = on;
+    },
+    syncReportedValue(node, value) {
+      if (controlledWired.has(node)) reportedValues.set(node, value);
     },
     emitControlEdit(node) {
       reportedValues.set(node, readInputState(node).value);

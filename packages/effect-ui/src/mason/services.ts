@@ -178,6 +178,16 @@ function isReducedMotion(): boolean {
     if (typeof __APPLE__ !== 'undefined' && __APPLE__ && typeof UIAccessibilityIsReduceMotionEnabled === 'function') {
       return UIAccessibilityIsReduceMotionEnabled();
     }
+    if (typeof __ANDROID__ !== 'undefined' && __ANDROID__) {
+      const ctx = (Application as unknown as { android?: { context?: { getContentResolver?: () => unknown } } }).android?.context;
+      const resolver = ctx?.getContentResolver?.();
+      const settingsGlobal = (globalThis as unknown as {
+        android?: { provider?: { Settings?: { Global?: { ANIMATOR_DURATION_SCALE?: string; getFloat?: (r: unknown, n: string, d: number) => number } } } };
+      }).android?.provider?.Settings?.Global;
+      if (resolver && settingsGlobal?.getFloat) {
+        return settingsGlobal.getFloat(resolver, settingsGlobal.ANIMATOR_DURATION_SCALE ?? 'animator_duration_scale', 1) === 0;
+      }
+    }
   } catch {
     // Ignore.
   }
@@ -198,7 +208,10 @@ export function makeNativeMediaQueries(): HtmlSubscription.MediaQueries {
     matches: evalMediaQuery,
     listen(query, listener) {
       let last = evalMediaQuery(query);
+      let stopped = false;
+      let pendingTimer: ReturnType<typeof setTimeout> | undefined;
       const recheck = (args?: { newValue?: string }) => {
+        if (stopped) return;
         // The changed event carries the new appearance before systemAppearance() reports it.
         const next = evalMediaQuery(query, typeof args?.newValue === 'string' ? args.newValue : undefined);
         if (next !== undefined && next !== last) {
@@ -208,7 +221,11 @@ export function makeNativeMediaQueries(): HtmlSubscription.MediaQueries {
       };
       const deferred = () => {
         recheck();
-        setTimeout(() => recheck(), 0);
+        if (pendingTimer !== undefined) clearTimeout(pendingTimer);
+        pendingTimer = setTimeout(() => {
+          pendingTimer = undefined;
+          recheck();
+        }, 0);
       };
       const subscriptions: Array<[string, (args?: { newValue?: string }) => void]> = [
         [Application.systemAppearanceChangedEvent, recheck],
@@ -223,6 +240,11 @@ export function makeNativeMediaQueries(): HtmlSubscription.MediaQueries {
         return () => {};
       }
       return () => {
+        stopped = true;
+        if (pendingTimer !== undefined) {
+          clearTimeout(pendingTimer);
+          pendingTimer = undefined;
+        }
         for (const [event, handler] of subscriptions) {
           try {
             Application.off(event, handler as never);

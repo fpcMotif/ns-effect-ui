@@ -255,7 +255,8 @@ export function makeLinuxHost(options: MakeLinuxHostOptions): {
   readonly triggerInput: (node: LinuxNode, value: string) => void;
   readonly dispose: () => void;
 } {
-  const activeDialogs = new Map<LinuxNode, { handle: any; items: Array<LinuxWidgetItem> }>();
+  const activeDialogs = new Map<LinuxNode, { id: number; handle: any; items: Array<LinuxWidgetItem> }>();
+  let nextDialogId = 1;
   let latestItems: Array<LinuxWidgetItem> = [];
   let latestStylesheet = '';
   let lastTitle: string | undefined;
@@ -330,6 +331,7 @@ export function makeLinuxHost(options: MakeLinuxHostOptions): {
     offsetY: number,
     out: Array<LinuxWidgetItem>,
     isDialogRoot: boolean,
+    classPrefix = 'efui-n',
   ): void => {
     const ln = node.layoutNode;
     if (!ln || ln.style.display === 'none' || (ln.isPortal && !isDialogRoot)) return;
@@ -340,7 +342,7 @@ export function makeLinuxHost(options: MakeLinuxHostOptions): {
       height: ln.frame.height,
     };
     const index = out.length;
-    const cssClass = `efui-n${index}`;
+    const cssClass = `${classPrefix}${index}`;
     const cssRule = buildGtkCssRule(cssClass, ln.style);
     const isInput = node.tag === 'input';
     const rawVal = node.props['value'] ?? node.attrs['value'] ?? '';
@@ -361,14 +363,18 @@ export function makeLinuxHost(options: MakeLinuxHostOptions): {
 
     if (hasDirectBlockElements(node)) {
       for (const child of collectElementChildren(node)) {
-        flattenItems(child, absFrame.x, absFrame.y, out, false);
+        flattenItems(child, absFrame.x, absFrame.y, out, false, classPrefix);
       }
     }
   };
 
-  const buildStylesheet = (items: ReadonlyArray<LinuxWidgetItem>, dark: boolean): string => {
+  const buildStylesheet = (
+    items: ReadonlyArray<LinuxWidgetItem>,
+    dark: boolean,
+    rootSelector = 'window.efui-root',
+  ): string => {
     const pal = dark ? darkPalette : lightPalette;
-    const rootRule = `window.efui-root { background-color: ${toCssRgba(pal.background)}; color: ${toCssRgba(pal.foreground)}; }`;
+    const rootRule = `${rootSelector} { background-color: ${toCssRgba(pal.background)}; color: ${toCssRgba(pal.foreground)}; }`;
     return [rootRule, ...items.map((i) => i.cssRule)].join('\n');
   };
 
@@ -387,14 +393,17 @@ export function makeLinuxHost(options: MakeLinuxHostOptions): {
       const existing = activeDialogs.get(dlg);
 
       if (wantOpen) {
+        const dlgId = existing?.id ?? nextDialogId++;
+        const dlgClass = `efui-dlg-${dlgId}`;
         const dlgW = 420;
         const ln = buildLayoutNode(dlg, pal.foreground, dark, true);
-        const m = measureNode(ln, dlgW, estimateDesktopTextSize);
+        const cache = new WeakMap();
+        const m = measureNode(ln, dlgW, estimateDesktopTextSize, cache);
         const dlgH = Math.max(240, m.height + 16);
-        layoutTree(ln, 0, 0, dlgW, dlgH, estimateDesktopTextSize);
+        layoutTree(ln, 0, 0, dlgW, dlgH, estimateDesktopTextSize, cache);
         const items: Array<LinuxWidgetItem> = [];
-        flattenItems(dlg, 0, 0, items, true);
-        const css = buildStylesheet(items, dark);
+        flattenItems(dlg, 0, 0, items, true, `${dlgClass}-n`);
+        const css = buildStylesheet(items, dark, `window.${dlgClass}`);
 
         if (!existing) {
           const handle = options.backend.openDialog?.(dlg, items, css, dlgW, dlgH, dark, () => {
@@ -403,7 +412,7 @@ export function makeLinuxHost(options: MakeLinuxHostOptions): {
             fireLinuxEvent(dlg, 'cancel', { cancelable: true });
           });
           dlg.dialogWindow = handle;
-          activeDialogs.set(dlg, { handle, items });
+          activeDialogs.set(dlg, { id: dlgId, handle, items });
         } else {
           existing.items = items;
           options.backend.updateDialog?.(existing.handle, items, css, dlgW, dlgH, dark);
@@ -426,9 +435,10 @@ export function makeLinuxHost(options: MakeLinuxHostOptions): {
     if (!primary) return;
 
     const ln = buildLayoutNode(primary, pal.foreground, dark, false);
-    const m = measureNode(ln, viewportW, estimateDesktopTextSize);
+    const cache = new WeakMap();
+    const m = measureNode(ln, viewportW, estimateDesktopTextSize, cache);
     const totalH = Math.max(m.height, 100);
-    layoutTree(ln, 0, 0, viewportW, totalH, estimateDesktopTextSize);
+    layoutTree(ln, 0, 0, viewportW, totalH, estimateDesktopTextSize, cache);
 
     const items: Array<LinuxWidgetItem> = [];
     flattenItems(primary, 0, 0, items, false);
@@ -678,40 +688,51 @@ function createGtk4Backend(
       gtk['gtk_window_set_default_size']?.(dialogWin, Math.round(width), Math.round(height));
       gtk['gtk_window_set_modal']?.(dialogWin, 1);
       gtk['gtk_window_set_transient_for']?.(dialogWin, rootWindow);
-      gtk['gtk_widget_add_css_class']?.(dialogWin, 'efui-root');
-      if (cssProvider && gtk['gtk_css_provider_load_from_string']) {
-        gtk['gtk_css_provider_load_from_string'](cssProvider, stylesheet);
+      const dlgClassMatch = stylesheet.match(/^window\.(efui-dlg-\d+)/);
+      gtk['gtk_widget_add_css_class']?.(dialogWin, dlgClassMatch?.[1] ?? 'efui-root');
+      const dlgCssProvider = gtk['gtk_css_provider_new']?.();
+      if (display && dlgCssProvider) {
+        gtk['gtk_style_context_add_provider_for_display']?.(display, dlgCssProvider, 600);
+        if (gtk['gtk_css_provider_load_from_string']) {
+          gtk['gtk_css_provider_load_from_string'](dlgCssProvider, stylesheet);
+        }
       }
-      const disconnects: Array<() => void> = [];
-      disconnects.push(
-        connectGtkSignal(
-          gtk,
-          dialogWin,
-          'close-request',
-          () => {
-            onClose();
-            return false;
-          },
-          true,
-        ),
+      const closeDisconnect = connectGtkSignal(
+        gtk,
+        dialogWin,
+        'close-request',
+        () => {
+          onClose();
+          return false;
+        },
+        true,
       );
-      const fixed = renderIntoFixed(items, width, height, disconnects);
+      const contentDisconnects: Array<() => void> = [];
+      const fixed = renderIntoFixed(items, width, height, contentDisconnects);
       gtk['gtk_window_set_child'](dialogWin, fixed);
       gtk['gtk_window_present'](dialogWin);
-      return { dialogWin, disconnects };
+      return { dialogWin, closeDisconnect, contentDisconnects, dlgCssProvider };
     },
     updateDialog: (handle, items, stylesheet, width, height) => {
       if (!handle?.dialogWin) return;
-      clearDisconnects(handle.disconnects);
-      if (cssProvider && gtk['gtk_css_provider_load_from_string']) {
-        gtk['gtk_css_provider_load_from_string'](cssProvider, stylesheet);
+      clearDisconnects(handle.contentDisconnects);
+      if (handle.dlgCssProvider && gtk['gtk_css_provider_load_from_string']) {
+        gtk['gtk_css_provider_load_from_string'](handle.dlgCssProvider, stylesheet);
       }
-      const fixed = renderIntoFixed(items, width, height, handle.disconnects);
+      const fixed = renderIntoFixed(items, width, height, handle.contentDisconnects);
       gtk['gtk_window_set_child'](handle.dialogWin, fixed);
     },
     closeDialog: (handle) => {
       if (!handle) return;
-      clearDisconnects(handle.disconnects);
+      clearDisconnects(handle.contentDisconnects);
+      handle.closeDisconnect?.();
+      if (display && handle.dlgCssProvider) {
+        try {
+          gtk['gtk_style_context_remove_provider_for_display']?.(display, handle.dlgCssProvider);
+        } catch {
+          // Ignore
+        }
+      }
       try {
         gtk['gtk_window_destroy']?.(handle.dialogWin);
       } catch {

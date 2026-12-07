@@ -47,9 +47,9 @@ export function dialogExtension(presenter?: DialogPresenter | undefined): Extens
           return true;
         },
         removed: (view) => {
+          pending.delete(view);
           if (!active.has(view)) return;
           active.delete(view);
-          pending.delete(view);
           dialogs.dispose(view);
         },
         commit: () => {

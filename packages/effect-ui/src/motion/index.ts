@@ -137,6 +137,13 @@ function iosCurveOption(easing: MotionEasing | undefined): number {
 }
 
 function animateIOSCoreAnimation(uiView: UIView, spec: MotionSpec): void {
+  if (
+    typeof UIAccessibilityIsReduceMotionEnabled === 'function' &&
+    UIAccessibilityIsReduceMotionEnabled()
+  ) {
+    applyImmediateIOS(uiView, spec.to);
+    return;
+  }
   if (spec.from) {
     applyImmediateIOS(uiView, spec.from);
   }
@@ -192,9 +199,8 @@ function animateAndroidRenderThread(androidView: android.view.View, spec: Motion
   const durationMs = spec.durationMs ?? (spec.spring ? 480 : 280);
   const animator = androidView.animate().setDuration(durationMs);
 
-  if (spec.delayMs) {
-    animator.setStartDelay(spec.delayMs);
-  }
+  // ViewPropertyAnimator retains the previous startDelay on the same view.
+  animator.setStartDelay(spec.delayMs ?? 0);
 
   if (spec.spring) {
     const tension =
@@ -232,6 +238,8 @@ function animateAndroidRenderThread(androidView: android.view.View, spec: Motion
   animator.start();
 }
 
+const pendingLoadedSpecs = new WeakMap<object, MotionSpec>();
+
 /**
  * Runs a UI-thread native animation directly on a NativeScript/MasonKit view
  * (CoreAnimation on iOS, RenderThread `ViewPropertyAnimator` on Android).
@@ -247,9 +255,15 @@ export function animateNativeView(node: unknown, spec: MotionSpec): void {
         return;
       }
       if (typeof view.once === 'function') {
-        view.once('loaded', () => {
-          if (view.ios) animateIOSCoreAnimation(view.ios, spec);
-        });
+        const alreadyPending = pendingLoadedSpecs.has(view);
+        pendingLoadedSpecs.set(view, spec);
+        if (!alreadyPending) {
+          view.once('loaded', () => {
+            const latest = pendingLoadedSpecs.get(view);
+            pendingLoadedSpecs.delete(view);
+            if (view.ios && latest) animateIOSCoreAnimation(view.ios, latest);
+          });
+        }
         return;
       }
     }
@@ -259,9 +273,15 @@ export function animateNativeView(node: unknown, spec: MotionSpec): void {
         return;
       }
       if (typeof view.once === 'function') {
-        view.once('loaded', () => {
-          if (view.android) animateAndroidRenderThread(view.android, spec);
-        });
+        const alreadyPending = pendingLoadedSpecs.has(view);
+        pendingLoadedSpecs.set(view, spec);
+        if (!alreadyPending) {
+          view.once('loaded', () => {
+            const latest = pendingLoadedSpecs.get(view);
+            pendingLoadedSpecs.delete(view);
+            if (view.android && latest) animateAndroidRenderThread(view.android, latest);
+          });
+        }
         return;
       }
     }
@@ -293,7 +313,11 @@ export function animateNativeView(node: unknown, spec: MotionSpec): void {
       opts['scale'] = { x: spec.to.scale, y: spec.to.scale };
     }
     if (spec.to.rotate !== undefined) opts['rotate'] = spec.to.rotate;
-    void view.animate(opts).catch(() => {});
+    try {
+      void view.animate(opts)?.catch?.(() => {});
+    } catch {
+      // NativeScript view.animate can throw synchronously if the view is unloaded.
+    }
   }
 }
 

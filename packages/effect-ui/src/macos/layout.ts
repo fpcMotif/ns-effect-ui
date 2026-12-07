@@ -29,6 +29,11 @@ export type TextMeasurer = (
   maxWidth: number,
 ) => { readonly width: number; readonly height: number };
 
+export type MeasureCache = WeakMap<
+  LayoutNode,
+  Map<number, { readonly width: number; readonly height: number }>
+>;
+
 /**
  * Computes natural/intrinsic width & height of a node given `availableWidth`.
  */
@@ -36,11 +41,30 @@ export function measureNode(
   node: LayoutNode,
   availableWidth: number,
   measureText: TextMeasurer,
+  cache?: MeasureCache,
 ): { readonly width: number; readonly height: number } {
   const s = node.style;
   if (s.display === 'none' || node.isPortal) {
     return { width: 0, height: 0 };
   }
+
+  const widthKey = Math.round(availableWidth * 4);
+  if (cache) {
+    const hit = cache.get(node)?.get(widthKey);
+    if (hit !== undefined) return hit;
+  }
+
+  const memo = (result: { readonly width: number; readonly height: number }) => {
+    if (cache) {
+      let byWidth = cache.get(node);
+      if (!byWidth) {
+        byWidth = new Map();
+        cache.set(node, byWidth);
+      }
+      byWidth.set(widthKey, result);
+    }
+    return result;
+  };
 
   const padX = s.padLeft + s.padRight;
   const padY = s.padTop + s.padBottom;
@@ -52,7 +76,7 @@ export function measureNode(
   // Leaf text or input node
   if (node.tag === 'input') {
     const w = s.width ?? (s.fullWidth ? availableWidth : Math.min(260, availableWidth));
-    return { width: w, height: s.height ?? 38 };
+    return memo({ width: w, height: s.height ?? 38 });
   }
 
   const visibleChildren = node.children.filter(
@@ -64,12 +88,12 @@ export function measureNode(
       const m = measureText(node.text, s, maxInnerW);
       const w = s.width ?? (s.fullWidth ? availableWidth : Math.min(availableWidth, Math.ceil(m.width) + padX));
       const h = s.height ?? Math.ceil(m.height) + padY;
-      return { width: w, height: h };
+      return memo({ width: w, height: h });
     }
-    return {
+    return memo({
       width: s.width ?? (s.fullWidth ? availableWidth : padX),
       height: s.height ?? padY,
-    };
+    });
   }
 
   // CSS Grid
@@ -84,16 +108,16 @@ export function measureNode(
       for (let c = 0; c < cols; c++) {
         const child = visibleChildren[r * cols + c];
         if (!child) continue;
-        const cm = measureNode(child, colW, measureText);
+        const cm = measureNode(child, colW, measureText, cache);
         rowH = Math.max(rowH, cm.height + child.style.marginTop + child.style.marginBottom);
       }
       totalH += rowH;
       if (r < rows - 1) totalH += s.gap;
     }
-    return {
+    return memo({
       width: s.width ?? availableWidth,
       height: s.height ?? totalH + padY,
-    };
+    });
   }
 
   // Flex Row
@@ -107,7 +131,7 @@ export function measureNode(
       if (child.style.flexGrow > 0) {
         growTotal += child.style.flexGrow;
       } else {
-        const m = measureNode(child, maxInnerW, measureText);
+        const m = measureNode(child, maxInnerW, measureText, cache);
         sizes.set(child, m);
         fixedW += m.width;
       }
@@ -117,7 +141,7 @@ export function measureNode(
     for (const child of visibleChildren) {
       if (child.style.flexGrow > 0) {
         const share = (remaining * child.style.flexGrow) / growTotal;
-        const m = measureNode(child, share, measureText);
+        const m = measureNode(child, share, measureText, cache);
         sizes.set(child, { width: share, height: m.height });
       }
     }
@@ -135,27 +159,27 @@ export function measureNode(
       s.justifyContent === 'space-between' ||
       s.justifyContent === 'flex-end' ||
       growTotal > 0;
-    return {
+    return memo({
       width: s.width ?? (needFull ? availableWidth : Math.min(availableWidth, sumW + padX)),
       height: s.height ?? maxH + padY,
-    };
+    });
   }
 
   // Flex Column (default)
   let totalH = 0;
   let maxW = 0;
   visibleChildren.forEach((child, idx) => {
-    const m = measureNode(child, maxInnerW, measureText);
+    const m = measureNode(child, maxInnerW, measureText, cache);
     maxW = Math.max(maxW, m.width);
     totalH += m.height + child.style.marginTop + child.style.marginBottom;
     if (idx < visibleChildren.length - 1) totalH += s.gap;
   });
 
   const w = s.width ?? (s.fullWidth || s.alignItems === 'stretch' ? availableWidth : Math.min(availableWidth, maxW + padX));
-  return {
+  return memo({
     width: w,
     height: s.height ?? totalH + padY,
-  };
+  });
 }
 
 /**
@@ -169,6 +193,7 @@ export function layoutTree(
   width: number,
   height: number,
   measureText: TextMeasurer,
+  cache: MeasureCache = new WeakMap(),
 ): void {
   node.frame = { x, y, width, height };
   const s = node.style;
@@ -198,14 +223,14 @@ export function layoutTree(
       for (let c = 0; c < cols; c++) {
         const child = visibleChildren[r * cols + c];
         if (!child) continue;
-        const m = measureNode(child, colW, measureText);
+        const m = measureNode(child, colW, measureText, cache);
         rowH = Math.max(rowH, m.height);
         rowMetrics.push({ child, h: m.height });
       }
       for (let c = 0; c < rowMetrics.length; c++) {
         const entry = rowMetrics[c]!;
         const cx = innerX + c * (colW + s.gap);
-        layoutTree(entry.child, cx, curY + entry.child.style.marginTop, colW, rowH, measureText);
+        layoutTree(entry.child, cx, curY + entry.child.style.marginTop, colW, rowH, measureText, cache);
       }
       curY += rowH + s.gap;
     }
@@ -223,7 +248,7 @@ export function layoutTree(
       if (child.style.flexGrow > 0) {
         growTotal += child.style.flexGrow;
       } else {
-        const m = measureNode(child, innerW, measureText);
+        const m = measureNode(child, innerW, measureText, cache);
         measured.set(child, m);
         fixedW += m.width;
       }
@@ -233,7 +258,7 @@ export function layoutTree(
     for (const child of visibleChildren) {
       if (child.style.flexGrow > 0) {
         const share = (remaining * child.style.flexGrow) / growTotal;
-        const m = measureNode(child, share, measureText);
+        const m = measureNode(child, share, measureText, cache);
         measured.set(child, { width: share, height: m.height });
       }
     }
@@ -259,7 +284,7 @@ export function layoutTree(
       } else if (s.alignItems === 'flex-end') {
         cy = innerY + Math.max(0, innerH - ch);
       }
-      layoutTree(child, curX, cy, m.width, ch, measureText);
+      layoutTree(child, curX, cy, m.width, ch, measureText, cache);
       curX += m.width + gap;
     }
     return;
@@ -268,7 +293,7 @@ export function layoutTree(
   // Flex Column
   let curY = innerY;
   for (const child of visibleChildren) {
-    const m = measureNode(child, innerW, measureText);
+    const m = measureNode(child, innerW, measureText, cache);
     const cw =
       child.style.width !== undefined
         ? child.style.width
@@ -282,7 +307,7 @@ export function layoutTree(
       cx = innerX + Math.max(0, innerW - cw);
     }
     curY += child.style.marginTop;
-    layoutTree(child, cx, curY, cw, m.height, measureText);
+    layoutTree(child, cx, curY, cw, m.height, measureText, cache);
     curY += m.height + child.style.marginBottom + s.gap;
   }
 }

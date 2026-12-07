@@ -104,23 +104,31 @@ export function dockedComposerStyle(
 export const KeyboardNativeLayer: Layer.Layer<Keyboard> = Layer.sync(Keyboard, () => {
   let latest: KeyboardState = initialKeyboardState;
 
-  const dismiss = Effect.sync(() => {
-    try {
-      if (typeof __APPLE__ !== 'undefined' && __APPLE__) {
-        UIApplication.sharedApplication.sendActionToFromForEvent(
-          'resignFirstResponder',
-          null,
-          null,
-          null,
-        );
-        return;
-      }
-      if (typeof __ANDROID__ !== 'undefined' && __ANDROID__) {
-        // Lazy-import `@nativescript/core` only when running on native Android.
-        void import('@nativescript/core').then(({ Application, Utils }) => {
+  const sameState = (a: KeyboardState, b: KeyboardState): boolean =>
+    a.visible === b.visible && a.height === b.height && a.phase === b.phase;
+
+  const dismiss: Effect.Effect<void> = Effect.suspend(() => {
+    if (typeof __APPLE__ !== 'undefined' && __APPLE__) {
+      return Effect.sync(() => {
+        try {
+          UIApplication.sharedApplication.sendActionToFromForEvent(
+            'resignFirstResponder',
+            null,
+            null,
+            null,
+          );
+        } catch {
+          // Ignore on simulator / unavailable native window.
+        }
+      });
+    }
+    if (typeof __ANDROID__ !== 'undefined' && __ANDROID__) {
+      return Effect.tryPromise({
+        try: async () => {
+          const { Application, Utils } = await import('@nativescript/core');
           const activity =
             Application.android?.foregroundActivity ?? Application.android?.startActivity;
-          const focus = activity?.getCurrentFocus?.();
+          const focus = activity?.getCurrentFocus?.() ?? activity?.getWindow?.()?.getDecorView?.();
           const imm = Utils.android
             .getApplicationContext()
             ?.getSystemService(
@@ -129,33 +137,41 @@ export const KeyboardNativeLayer: Layer.Layer<Keyboard> = Layer.sync(Keyboard, (
           if (focus && imm) {
             imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
           }
-        });
-      }
-    } catch {
-      // Ignore on simulator / unavailable native window.
+        },
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
     }
+    return Effect.void;
   });
 
   const changes: Stream.Stream<KeyboardState> = Stream.callback<KeyboardState>((queue) =>
     Effect.gen(function* () {
       const push = (next: KeyboardState) => {
+        if (sameState(latest, next)) return;
         latest = next;
         Queue.offerUnsafe(queue, next);
       };
 
       if (typeof __APPLE__ !== 'undefined' && __APPLE__) {
         const center = NSNotificationCenter.defaultCenter;
+        const readDurationMs = (notification: NSNotification): number => {
+          const durValue = notification.userInfo?.objectForKey(
+            UIKeyboardAnimationDurationUserInfoKey,
+          ) as NSNumber | null;
+          return durValue ? Math.round(durValue.doubleValue * 1000) : 250;
+        };
+        const currentWindowHeight = (): number => {
+          const win = UIApplication.sharedApplication.keyWindow;
+          return win ? win.bounds.size.height : UIScreen.mainScreen.bounds.size.height;
+        };
         const onFrameChange = (notification: NSNotification) => {
           try {
             const info = notification.userInfo;
             const endValue = info?.objectForKey(UIKeyboardFrameEndUserInfoKey) as NSValue | null;
-            const durValue = info?.objectForKey(
-              UIKeyboardAnimationDurationUserInfoKey,
-            ) as NSNumber | null;
-            const screenH = UIScreen.mainScreen.bounds.size.height;
+            const windowH = currentWindowHeight();
             const endRect = endValue?.CGRectValue;
-            const height = endRect ? Math.max(0, Math.round(screenH - endRect.origin.y)) : 0;
-            const durationMs = durValue ? Math.round(durValue.doubleValue * 1000) : 250;
+            const height = endRect ? Math.max(0, Math.round(windowH - endRect.origin.y)) : 0;
+            const durationMs = readDurationMs(notification);
             push({
               visible: height > 0,
               height,
@@ -177,8 +193,13 @@ export const KeyboardNativeLayer: Layer.Layer<Keyboard> = Layer.sync(Keyboard, (
           UIKeyboardWillHideNotification,
           null,
           NSOperationQueue.mainQueue,
-          () => {
-            push({ visible: false, height: 0, durationMs: 250, phase: 'hidden' });
+          (notification: NSNotification) => {
+            push({
+              visible: false,
+              height: 0,
+              durationMs: readDurationMs(notification),
+              phase: 'hidden',
+            });
           },
         );
 
@@ -196,13 +217,22 @@ export const KeyboardNativeLayer: Layer.Layer<Keyboard> = Layer.sync(Keyboard, (
         const activity =
           Application.android?.foregroundActivity ?? Application.android?.startActivity;
         const decorView = activity?.getWindow?.()?.getDecorView?.();
-        if (decorView && typeof androidx !== 'undefined') {
-          const listener = new androidx.core.view.OnApplyWindowInsetsListener({
-            onApplyWindowInsets(v, insets) {
+        const vto = decorView?.getViewTreeObserver?.();
+        if (decorView && vto && typeof androidx !== 'undefined') {
+          // Use ViewTreeObserver + getRootWindowInsets instead of
+          // setOnApplyWindowInsetsListener so we do not clobber NativeScript's
+          // own API 35+ edge-to-edge inset dispatch.
+          const listener = new android.view.ViewTreeObserver.OnGlobalLayoutListener({
+            onGlobalLayout() {
               try {
+                const insets = androidx.core.view.ViewCompat.getRootWindowInsets(decorView);
+                if (!insets) return;
                 const imeType = androidx.core.view.WindowInsetsCompat.Type.ime();
+                const navType = androidx.core.view.WindowInsetsCompat.Type.navigationBars();
                 const visible = insets.isVisible(imeType);
-                const px = insets.getInsets(imeType).bottom;
+                const imeBottom = insets.getInsets(imeType).bottom;
+                const navBottom = insets.getInsets(navType).bottom;
+                const px = Math.max(0, imeBottom - navBottom);
                 const height = visible
                   ? Math.max(0, Math.round(Utils.layout.toDeviceIndependentPixels(px)))
                   : 0;
@@ -215,16 +245,19 @@ export const KeyboardNativeLayer: Layer.Layer<Keyboard> = Layer.sync(Keyboard, (
               } catch {
                 // Ignore insets read failure.
               }
-              return androidx.core.view.ViewCompat.onApplyWindowInsets(v, insets);
             },
           });
-          androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(decorView, listener);
+          vto.addOnGlobalLayoutListener(listener);
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => {
-              androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(
-                decorView,
-                null as unknown as androidx.core.view.OnApplyWindowInsetsListener,
-              );
+              try {
+                const currentVto = decorView.getViewTreeObserver();
+                if (currentVto?.isAlive()) {
+                  currentVto.removeOnGlobalLayoutListener(listener);
+                }
+              } catch {
+                // View already detached.
+              }
             }),
           );
         }

@@ -30,7 +30,8 @@ export function collectSelectOptions<N>(select: N, tree: SelectTree<N>): Array<S
     for (const child of tree.childrenOf(node)) {
       const tag = tree.tagOf(child);
       if (tag === 'optgroup') {
-        visit(child, groupDisabled || tree.attrOf(child, 'disabled') !== undefined);
+        const disabledAttr = tree.attrOf(child, 'disabled');
+        visit(child, groupDisabled || (disabledAttr !== undefined && disabledAttr !== false));
       } else if (tag === 'option') {
         const label = normalizeLabel(
           typeof tree.attrOf(child, 'label') === 'string'
@@ -38,10 +39,11 @@ export function collectSelectOptions<N>(select: N, tree: SelectTree<N>): Array<S
             : tree.textOf(child),
         );
         const rawValue = tree.attrOf(child, 'value');
+        const disabledAttr = tree.attrOf(child, 'disabled');
         out.push({
           value: typeof rawValue === 'string' ? rawValue : label,
           label,
-          disabled: groupDisabled || tree.attrOf(child, 'disabled') !== undefined,
+          disabled: groupDisabled || (disabledAttr !== undefined && disabledAttr !== false),
           selected: tree.attrOf(child, 'selected') !== undefined && tree.attrOf(child, 'selected') !== false,
         });
       }
@@ -101,11 +103,23 @@ export function selectExtension(): Extension {
   return {
     make: (host) => {
       const labels = new Map<NSView, MasonTextNode>();
+      const dirty = new Set<NSView>();
       const tree: SelectTree<MasonNode> = {
         childrenOf: host.childrenOf,
         tagOf: host.tagOf,
         textOf: host.textOf,
         attrOf: (node, name) => (host.isElement(node) ? (node as SelectView)[name] : undefined),
+      };
+
+      const markSelect = (node: MasonNode | undefined): void => {
+        let cur: MasonNode | undefined = node;
+        while (cur !== undefined) {
+          if (host.isElement(cur) && labels.has(cur)) {
+            dirty.add(cur);
+            return;
+          }
+          cur = host.parentOf(cur);
+        }
       };
 
       const refresh = (select: NSView): void => {
@@ -123,7 +137,7 @@ export function selectExtension(): Extension {
 
       const open = (select: NSView): void => {
         const anySelect = select as SelectView;
-        if (anySelect['disabled'] !== undefined) return;
+        if (anySelect['disabled'] !== undefined && anySelect['disabled'] !== false) return;
         const opts = collectSelectOptions<MasonNode>(select, tree);
         const title = anySelect['aria-label'];
         void presentSelectPicker(opts, typeof title === 'string' ? title : undefined).then((index) => {
@@ -153,20 +167,38 @@ export function selectExtension(): Extension {
             null,
           );
           labels.set(select, label);
+          dirty.add(select);
           if (typeof select.on === 'function') select.on('click', () => open(select));
           const anySelect = select as SelectView;
           anySelect['accessible'] = true;
           anySelect['accessibilityRole'] = 'button';
         },
         ownsChildren: (tag) => tag === 'select' || tag === 'optgroup' || tag === 'datalist',
+        setAttr: (view, tag) => {
+          if (tag === 'select' || tag === 'option' || tag === 'optgroup') markSelect(view);
+          return false;
+        },
+        inserted: (node) => markSelect(node),
+        setText: (node) => markSelect(node),
+        childrenChanged: (parent) => markSelect(parent),
         controlledWritten: (view, _tag, name) => {
-          if (name === 'value' && labels.has(view)) refresh(view);
+          if (name === 'value' && labels.has(view)) {
+            dirty.delete(view);
+            refresh(view);
+          }
         },
         removed: (view) => {
           labels.delete(view);
+          dirty.delete(view);
         },
         commit: () => {
-          for (const select of labels.keys()) refresh(select);
+          if (dirty.size === 0) return;
+          for (const select of dirty) refresh(select);
+          dirty.clear();
+        },
+        dispose: () => {
+          labels.clear();
+          dirty.clear();
         },
       };
     },

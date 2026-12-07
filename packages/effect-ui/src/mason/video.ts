@@ -136,7 +136,16 @@ function kvoObserverClass(): new () => NSObject & { owner?: WeakRef<KvoOwner> | 
       this: NSObject & { owner?: WeakRef<KvoOwner> | undefined },
       keyPath: string | null,
     ) {
-      if (keyPath) this.owner?.deref()?._videoKvo(keyPath);
+      if (!keyPath) return;
+      const ownerRef = this.owner;
+      if (!ownerRef) return;
+      if (NSThread.isMainThread) {
+        ownerRef.deref()?._videoKvo(keyPath);
+      } else {
+        NSOperationQueue.mainQueue.addOperationWithBlock(() => {
+          ownerRef.deref()?._videoKvo(keyPath);
+        });
+      }
     },
   });
   return KvoObserverClass;
@@ -708,7 +717,13 @@ export function createVideoElementClass(): ElementConstructor {
 
     _videoDisposeAndroid(droid: AndroidVideo): void {
       droid.video.owner = undefined;
+      droid.mediaPlayer = undefined;
+      droid.video.setOnPreparedListener(null as unknown as android.media.MediaPlayer.OnPreparedListener);
+      droid.video.setOnCompletionListener(null as unknown as android.media.MediaPlayer.OnCompletionListener);
+      droid.video.setOnErrorListener(null as unknown as android.media.MediaPlayer.OnErrorListener);
       droid.controller?.hide();
+      droid.video.setMediaController(null as unknown as android.widget.MediaController);
+      droid.controller = undefined;
       droid.video.stopPlayback();
     }
   }
@@ -728,15 +743,25 @@ export function videoExtension(): Extension {
     make: (host) => {
       const attrs = makeAttrStore();
       const dirty = new Set<NSView>();
+      const videos = new Set<NSView>();
       const isVideo = (node: MasonNode | undefined): node is NSView =>
         host.isElement(node) && host.tagOf(node) === 'video';
       const markVideo = (node: MasonNode): void => {
-        if (isVideo(node)) dirty.add(node);
+        if (isVideo(node)) {
+          videos.add(node);
+          dirty.add(node);
+        }
         const parent = host.parentOf(node);
-        if (isVideo(parent)) dirty.add(parent);
+        if (isVideo(parent)) {
+          videos.add(parent);
+          dirty.add(parent);
+        }
       };
       return {
         ownsChildren: (tag) => tag === 'video',
+        created: (view, tag) => {
+          if (tag === 'video') videos.add(view);
+        },
         setAttr: (view, tag, name, value) => {
           if (tag !== 'source') return false;
           attrs.set(view, name, value);
@@ -749,6 +774,10 @@ export function videoExtension(): Extension {
         },
         removed: (view) => {
           dirty.delete(view);
+          if (videos.delete(view)) {
+            (view as Partial<VideoElementView>).pause?.();
+            (view as unknown as { disposeNativeView?: () => void }).disposeNativeView?.();
+          }
         },
         commit: () => {
           for (const video of dirty) {
@@ -766,6 +795,14 @@ export function videoExtension(): Extension {
             setVideoSources(video, sources);
           }
           dirty.clear();
+        },
+        dispose: () => {
+          dirty.clear();
+          for (const video of videos) {
+            (video as Partial<VideoElementView>).pause?.();
+            (video as unknown as { disposeNativeView?: () => void }).disposeNativeView?.();
+          }
+          videos.clear();
         },
       };
     },

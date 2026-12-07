@@ -346,9 +346,10 @@ export function makeWindowsHost(options: MakeWindowsHostOptions): {
       if (wantOpen) {
         const dlgW = 420;
         const ln = buildLayoutNode(dlg, pal.foreground, dark, true);
-        const m = measureNode(ln, dlgW, estimateDesktopTextSize);
+        const cache = new WeakMap();
+        const m = measureNode(ln, dlgW, estimateDesktopTextSize, cache);
         const dlgH = Math.max(240, m.height + 16);
-        layoutTree(ln, 0, 0, dlgW, dlgH, estimateDesktopTextSize);
+        layoutTree(ln, 0, 0, dlgW, dlgH, estimateDesktopTextSize, cache);
         const items: Array<WindowsVisualItem> = [];
         flattenVisualItems(dlg, 0, 0, items, true);
 
@@ -382,9 +383,10 @@ export function makeWindowsHost(options: MakeWindowsHostOptions): {
     if (!primary) return;
 
     const ln = buildLayoutNode(primary, pal.foreground, dark, false);
-    const m = measureNode(ln, viewportW, estimateDesktopTextSize);
+    const cache = new WeakMap();
+    const m = measureNode(ln, viewportW, estimateDesktopTextSize, cache);
     const totalH = Math.max(m.height, 100);
-    layoutTree(ln, 0, 0, viewportW, totalH, estimateDesktopTextSize);
+    layoutTree(ln, 0, 0, viewportW, totalH, estimateDesktopTextSize, cache);
 
     const items: Array<WindowsVisualItem> = [];
     flattenVisualItems(primary, 0, 0, items, false);

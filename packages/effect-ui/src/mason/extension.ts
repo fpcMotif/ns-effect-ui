@@ -80,6 +80,8 @@ export interface ExtensionHooks {
   /** The host changed controlled prop `name` of `view`, from the app or reverting a rejected edit. */
   readonly controlledWritten?: ((view: NSView, tag: string, name: string) => void) | undefined;
   readonly inserted?: ((node: MasonNode) => void) | undefined;
+  /** A text node's content changed. */
+  readonly setText?: ((node: MasonTextNode, text: string) => void) | undefined;
   /** A child left `parent`, by removal or by moving elsewhere. */
   readonly childrenChanged?: ((parent: MasonNode) => void) | undefined;
   /**

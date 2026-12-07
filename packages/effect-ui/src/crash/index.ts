@@ -23,6 +23,18 @@ export type CrashReport = typeof CrashReport.Type;
 
 function extractErrorDetails(failure: unknown): { readonly message: string; readonly stack: string } {
   if (failure && typeof failure === 'object') {
+    if (Cause.isCause(failure)) {
+      try {
+        const pretty = Cause.pretty(failure);
+        const lines = pretty.split('\n');
+        return {
+          message: lines[0] || 'Unhandled Effect failure',
+          stack: pretty,
+        };
+      } catch {
+        // Fall through
+      }
+    }
     // Handle Effect AsyncResult.Failure ({ _tag: "Failure", cause })
     const asFailure = failure as { readonly _tag?: string; readonly cause?: unknown };
     if (asFailure._tag === 'Failure' && asFailure.cause !== undefined) {
@@ -109,6 +121,11 @@ export function makeHtmlCrashFallback(options?: CrashFallbackOptions | undefined
     return h.section
       .class('flex flex-col gap-3 p-4 rounded-xl')
       .style({
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '12px',
+        padding: '16px',
+        borderRadius: '12px',
         backgroundColor: '#1b1414',
         borderColor: '#ef4444',
         borderWidth: '1px',
@@ -126,7 +143,10 @@ export function makeHtmlCrashFallback(options?: CrashFallbackOptions | undefined
             borderRadius: '8px',
           })
           .children(report.stack.slice(0, 600)),
-        h.div.class('flex flex-row gap-2').children(
+        h.div
+          .class('flex flex-row gap-2')
+          .style({ display: 'flex', flexDirection: 'row', gap: '8px' })
+          .children(
           h.button
             .attr('id', 'crash-copy-btn')
             .style({
@@ -166,59 +186,61 @@ export function makeNativeCrashFallback(options?: CrashFallbackOptions | undefin
     const report = buildCrashReport(failure, options?.componentName ?? 'NativeEffectApp');
     const text = formatCrashText(report);
 
-    return h.stackLayout
-      .style({
-        padding: 20,
-        margin: 16,
-        borderRadius: 16,
-        backgroundColor: '#1b1414',
-        borderColor: '#ef4444',
-        borderWidth: 1,
-      })
-      .children(
-        h.label
-          .text(report.title)
-          .textWrap(true)
-          .style({ fontSize: 18, fontWeight: '700', color: '#fca5a5', marginBottom: 8 }),
-        h.label
-          .text(report.message)
-          .textWrap(true)
-          .style({ fontSize: 14, color: '#fee2e2', marginBottom: 12 }),
-        h.label
-          .text(report.stack.slice(0, 400))
-          .textWrap(true)
-          .style({
-            fontSize: 11,
-            color: '#d4d4d8',
-            backgroundColor: '#0f0c0c',
-            padding: 10,
-            borderRadius: 8,
-            marginBottom: 14,
-          }),
-        h.button
-          .text('Copy Diagnostics')
-          .style({
-            backgroundColor: '#27272a',
-            color: '#ffffff',
-            borderRadius: 10,
-            padding: 12,
-            marginBottom: 8,
-          })
-          .prop('__onNativeAction', () => {
-            options?.onCopy?.(text);
-          }),
-        h.button
-          .text('Start Again')
-          .style({
-            backgroundColor: '#dc2626',
-            color: '#ffffff',
-            borderRadius: 10,
-            padding: 12,
-          })
-          .prop('__onNativeAction', () => {
-            options?.onRestart?.();
-          }),
-      );
+    return h.scrollView.children(
+      h.stackLayout
+        .style({
+          padding: 20,
+          margin: 16,
+          borderRadius: 16,
+          backgroundColor: '#1b1414',
+          borderColor: '#ef4444',
+          borderWidth: 1,
+        })
+        .children(
+          h.label
+            .text(report.title)
+            .textWrap(true)
+            .style({ fontSize: 18, fontWeight: '700', color: '#fca5a5', marginBottom: 8 }),
+          h.label
+            .text(report.message)
+            .textWrap(true)
+            .style({ fontSize: 14, color: '#fee2e2', marginBottom: 12 }),
+          h.label
+            .text(report.stack.slice(0, 400))
+            .textWrap(true)
+            .style({
+              fontSize: 11,
+              color: '#d4d4d8',
+              backgroundColor: '#0f0c0c',
+              padding: 10,
+              borderRadius: 8,
+              marginBottom: 14,
+            }),
+          h.button
+            .text('Copy Diagnostics')
+            .style({
+              backgroundColor: '#27272a',
+              color: '#ffffff',
+              borderRadius: 10,
+              padding: 12,
+              marginBottom: 8,
+            })
+            .prop('__onNativeAction', () => {
+              options?.onCopy?.(text);
+            }),
+          h.button
+            .text('Start Again')
+            .style({
+              backgroundColor: '#dc2626',
+              color: '#ffffff',
+              borderRadius: 10,
+              padding: 12,
+            })
+            .prop('__onNativeAction', () => {
+              options?.onRestart?.();
+            }),
+        ),
+    );
   };
 }
 

@@ -164,70 +164,89 @@ export const AppLifecycleNativeLayer: Layer.Layer<AppLifecycle> = Layer.succeed(
   state: Effect.sync(() => (Application.inBackground ? 'background' : 'active')),
 });
 
-let lastDesktopClipboard = '';
-
-export const ClipboardNativeLayer: Layer.Layer<Clipboard> = Layer.succeed(Clipboard, {
-  copy: (text) =>
-    Effect.sync(() => {
+export const ClipboardNativeLayer: Layer.Layer<Clipboard> = Layer.sync(Clipboard, () => {
+  let lastDesktopClipboard = '';
+  return {
+    copy: (text) =>
+      Effect.sync(() => {
+        if (isIOS) {
+          try {
+            UIPasteboard.generalPasteboard.string = text;
+          } catch {
+            // Ignore unavailable pasteboard.
+          }
+          return;
+        }
+        if (isAndroid) {
+          try {
+            const ctx = Utils.android.getApplicationContext();
+            const mgr = ctx?.getSystemService(
+              android.content.Context.CLIPBOARD_SERVICE,
+            ) as android.content.ClipboardManager | null;
+            mgr?.setPrimaryClip(android.content.ClipData.newPlainText('text', text));
+          } catch {
+            // Ignore unavailable clipboard.
+          }
+          return;
+        }
+        if (isWindowsPlatform()) {
+          try {
+            const Win = g<any>('Windows');
+            const DataTransfer = Win?.ApplicationModel?.DataTransfer;
+            if (DataTransfer?.DataPackage && DataTransfer?.Clipboard) {
+              const pkg = new DataTransfer.DataPackage();
+              pkg.SetText(text);
+              DataTransfer.Clipboard.SetContent(pkg);
+              lastDesktopClipboard = text;
+              return;
+            }
+          } catch {
+            // Ignore unavailable WinRT clipboard.
+          }
+        }
+        if (isLinuxPlatform()) {
+          try {
+            const getDisplay = g<() => any>('gdk_display_get_default');
+            const getClipboard = g<(display: any) => any>('gdk_display_get_clipboard');
+            const setText = g<(clipboard: any, value: string) => void>('gdk_clipboard_set_text');
+            const display = getDisplay?.();
+            const clipboard = display ? getClipboard?.(display) : null;
+            if (clipboard && setText) {
+              setText(clipboard, text);
+              lastDesktopClipboard = text;
+              return;
+            }
+          } catch {
+            // Ignore unavailable GTK4 clipboard.
+          }
+        }
+        lastDesktopClipboard = text;
+      }),
+    read: Effect.sync(() => {
       if (isIOS) {
-        UIPasteboard.generalPasteboard.string = text;
-        return;
+        try {
+          const pb = UIPasteboard.generalPasteboard;
+          return pb.hasStrings ? (pb.string ?? '') : '';
+        } catch {
+          return '';
+        }
       }
       if (isAndroid) {
-        const ctx = Utils.android.getApplicationContext();
-        const mgr = ctx?.getSystemService(
-          android.content.Context.CLIPBOARD_SERVICE,
-        ) as android.content.ClipboardManager | null;
-        mgr?.setPrimaryClip(android.content.ClipData.newPlainText('text', text));
-        return;
-      }
-      if (isWindowsPlatform()) {
         try {
-          const Win = g<any>('Windows');
-          const DataTransfer = Win?.ApplicationModel?.DataTransfer;
-          if (DataTransfer?.DataPackage && DataTransfer?.Clipboard) {
-            const pkg = new DataTransfer.DataPackage();
-            pkg.SetText(text);
-            DataTransfer.Clipboard.SetContent(pkg);
-            lastDesktopClipboard = text;
-            return;
-          }
+          const ctx = Utils.android.getApplicationContext();
+          const mgr = ctx?.getSystemService(
+            android.content.Context.CLIPBOARD_SERVICE,
+          ) as android.content.ClipboardManager | null;
+          const clip = mgr?.getPrimaryClip();
+          if (!clip || clip.getItemCount() <= 0) return '';
+          return clip.getItemAt(0)?.getText()?.toString() ?? '';
         } catch {
-          // Ignore unavailable WinRT clipboard.
+          return '';
         }
       }
-      if (isLinuxPlatform()) {
-        try {
-          const getDisplay = g<() => any>('gdk_display_get_default');
-          const getClipboard = g<(display: any) => any>('gdk_display_get_clipboard');
-          const setText = g<(clipboard: any, value: string) => void>('gdk_clipboard_set_text');
-          const display = getDisplay?.();
-          const clipboard = display ? getClipboard?.(display) : null;
-          if (clipboard && setText) {
-            setText(clipboard, text);
-            lastDesktopClipboard = text;
-            return;
-          }
-        } catch {
-          // Ignore unavailable GTK4 clipboard.
-        }
-      }
-      lastDesktopClipboard = text;
+      return lastDesktopClipboard;
     }),
-  read: Effect.sync(() => {
-    if (isIOS) {
-      return UIPasteboard.generalPasteboard.string ?? '';
-    }
-    if (isAndroid) {
-      const ctx = Utils.android.getApplicationContext();
-      const mgr = ctx?.getSystemService(
-        android.content.Context.CLIPBOARD_SERVICE,
-      ) as android.content.ClipboardManager | null;
-      const item = mgr?.getPrimaryClip()?.getItemAt(0);
-      return item?.getText()?.toString() ?? '';
-    }
-    return lastDesktopClipboard;
-  }),
+  };
 });
 
 /**

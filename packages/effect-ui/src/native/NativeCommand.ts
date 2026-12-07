@@ -54,12 +54,18 @@ export const Measure: Command.Factory<
   ({ ref }) => withNode(ref, (host, node) => host.measure(node as NSView)),
 );
 
+const Vec2 = Schema.Struct({ x: Schema.Number, y: Schema.Number });
+
 export const Animate: Command.Factory<
   {
     readonly ref: Renderer.Ref<any>;
     readonly opacity?: number | undefined;
+    readonly scale?: { readonly x: number; readonly y: number } | undefined;
+    readonly translate?: { readonly x: number; readonly y: number } | undefined;
     readonly duration?: number | undefined;
+    readonly delay?: number | undefined;
     readonly rotate?: number | undefined;
+    readonly curve?: string | undefined;
   },
   Component.Noop
 > = Command.make(
@@ -68,19 +74,92 @@ export const Animate: Command.Factory<
     args: {
       ref: Renderer.Ref,
       opacity: Schema.optional(Schema.Number),
+      scale: Schema.optional(Vec2),
+      translate: Schema.optional(Vec2),
       duration: Schema.optional(Schema.Number),
+      delay: Schema.optional(Schema.Number),
       rotate: Schema.optional(Schema.Number),
+      curve: Schema.optional(Schema.String),
     },
   },
-  ({ ref, opacity, duration, rotate }) =>
+  ({ ref, opacity, scale, translate, duration, delay, rotate, curve }) =>
     Effect.gen(function* () {
       const refs = yield* Renderer.Refs;
       const host = yield* Native.Host;
       const node = yield* refs.lookup(ref as Renderer.Ref<NSView>);
       if (Option.isSome(node)) {
-        yield* Effect.promise(() => host.animate(node.value, { opacity, duration, rotate }));
+        const opts: Native.NativeAnimateOptions = {
+          opacity,
+          scale,
+          translate,
+          duration,
+          delay,
+          rotate,
+          curve,
+        };
+        const target = node.value as NSView & {
+          createAnimation?: (o: unknown) => { play(): Promise<void>; cancel(): void };
+        };
+        if (typeof target.createAnimation === 'function') {
+          yield* Effect.callback<void>((resume) => {
+            let anim: { play(): Promise<void>; cancel(): void } | undefined;
+            try {
+              anim = target.createAnimation!(opts);
+              void anim.play().then(
+                () => resume(Effect.void),
+                () => resume(Effect.void),
+              );
+            } catch {
+              resume(Effect.void);
+              return;
+            }
+            return Effect.sync(() => {
+              try {
+                anim?.cancel();
+              } catch {
+                // Already settled.
+              }
+            });
+          });
+        } else {
+          yield* Effect.tryPromise({
+            try: () => host.animate(node.value, opts),
+            catch: () => undefined,
+          }).pipe(Effect.ignore);
+        }
       }
       return Component.noop;
+    }),
+);
+
+export const ScrollTo: Command.Factory<
+  {
+    readonly ref: Renderer.Ref<any>;
+    readonly offset: number;
+    readonly animated?: boolean | undefined;
+  },
+  Found
+> = Command.make(
+  'NativeCommand.scrollTo',
+  {
+    args: {
+      ref: Renderer.Ref,
+      offset: Schema.Number,
+      animated: Schema.optional(Schema.Boolean),
+    },
+  },
+  ({ ref, offset, animated }) =>
+    found(ref, (host, node) => {
+      if (host.scrollTo) {
+        host.scrollTo(node as NSView, offset, animated);
+      } else {
+        try {
+          (node as unknown as { scrollToVerticalOffset?: (y: number, a: boolean) => void })
+            .scrollToVerticalOffset?.(offset, animated ?? true);
+        } catch {
+          // Ignore non-scrollable view.
+        }
+      }
     }),
 );
 
@@ -92,9 +171,10 @@ export const measure = <Msg>(
 ) => Command.map(Measure.make({ ref }), f);
 export const animate = (
   ref: Renderer.Ref<NSView>,
-  options: {
-    readonly opacity?: number | undefined;
-    readonly duration?: number | undefined;
-    readonly rotate?: number | undefined;
-  },
+  options: Native.NativeAnimateOptions,
 ) => Animate.make({ ref, ...options });
+export const scrollTo = (
+  ref: Renderer.Ref<NSView>,
+  offset: number,
+  animated?: boolean,
+) => Command.asNoop(ScrollTo.make({ ref, offset, animated }));

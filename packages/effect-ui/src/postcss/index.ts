@@ -114,15 +114,13 @@ export function masonPostcss(options: MasonPostcssPluginOptions): Plugin {
   const { nsTailwind } = options;
   return {
     postcssPlugin: 'ns-effect-ui-mason',
-    Once(root, { result, postcss }) {
-      const run = (plugins: AcceptedPlugin[]) => {
-        const nested = postcss(plugins).process(root, { from: result.opts.from });
-        // `.root` processes synchronously and in place; both plugins are sync.
-        void nested.root;
+    async Once(root, { result, postcss }) {
+      const run = async (plugins: AcceptedPlugin[]) => {
+        const nested = await postcss(plugins).process(root, { from: result.opts.from });
         result.messages.push(...nested.messages);
       };
 
-      run([postcssNesting()]);
+      await run([postcssNesting()]);
       const spacing = themeSpacing(root);
       root.walkDecls((decl) => {
         decl.value = normalizeMasonDeclaration(decl.prop, decl.value, { spacing });
@@ -131,7 +129,7 @@ export function masonPostcss(options: MasonPostcssPluginOptions): Plugin {
       stashMedia(root);
       if (nsTailwind) {
         const originals = guardBefore(root);
-        run([nsTailwind]);
+        await run([nsTailwind]);
         guardAfter(root, originals, spacing);
       }
       restoreMedia(root);
@@ -140,10 +138,9 @@ export function masonPostcss(options: MasonPostcssPluginOptions): Plugin {
 }
 
 /**
- * Tailwind's `px-*`/`py-*`/`mx-*`/`inset-x-*` emit logical axis shorthands,
- * which core doesn't know (only MasonKit registers them). With one value they
- * mean the same on both sides in horizontal writing, so physical longhands
- * work on every view.
+ * Tailwind's `px-*`/`py-*`/`mx-*`/`inset-x-*` and single-side `ps-*`/`pe-*`
+ * emit logical properties, which core doesn't know (only MasonKit registers
+ * them). Mapping to physical longhands works on every view.
  */
 const LOGICAL_AXES: Readonly<Record<string, readonly [string, string]>> = {
   'padding-inline': ['padding-left', 'padding-right'],
@@ -154,18 +151,71 @@ const LOGICAL_AXES: Readonly<Record<string, readonly [string, string]>> = {
   'inset-block': ['top', 'bottom'],
 };
 
+const LOGICAL_SIDES: Readonly<Record<string, string>> = {
+  'padding-inline-start': 'padding-left',
+  'padding-inline-end': 'padding-right',
+  'padding-block-start': 'padding-top',
+  'padding-block-end': 'padding-bottom',
+  'margin-inline-start': 'margin-left',
+  'margin-inline-end': 'margin-right',
+  'margin-block-start': 'margin-top',
+  'margin-block-end': 'margin-bottom',
+  'inset-inline-start': 'left',
+  'inset-inline-end': 'right',
+  'inset-block-start': 'top',
+  'inset-block-end': 'bottom',
+  'border-inline-start-width': 'border-left-width',
+  'border-inline-end-width': 'border-right-width',
+  'border-inline-start-color': 'border-left-color',
+  'border-inline-end-color': 'border-right-color',
+  'border-block-start-width': 'border-top-width',
+  'border-block-end-width': 'border-bottom-width',
+  'border-block-start-color': 'border-top-color',
+  'border-block-end-color': 'border-bottom-color',
+};
+
+function splitTopLevelTokens(value: string): string[] {
+  const tokens: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of value.trim()) {
+    if (ch === '(') {
+      depth++;
+      current += ch;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+    } else if (depth === 0 && /\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
 function splitLogicalAxis(decl: Declaration): void {
+  const singleSide = LOGICAL_SIDES[decl.prop];
+  if (singleSide) {
+    decl.prop = singleSide;
+    return;
+  }
   const sides = LOGICAL_AXES[decl.prop];
   if (!sides) return;
-  let depth = 0;
-  const topLevelSpace = [...decl.value.trim()].some((ch) => {
-    if (ch === '(') depth++;
-    else if (ch === ')') depth--;
-    return depth === 0 && /\s/.test(ch);
-  });
-  if (topLevelSpace) return;
-  decl.cloneBefore({ prop: sides[0] });
-  decl.prop = sides[1];
+  const tokens = splitTopLevelTokens(decl.value);
+  if (tokens.length === 1) {
+    decl.cloneBefore({ prop: sides[0], value: tokens[0]! });
+    decl.prop = sides[1];
+    decl.value = tokens[0]!;
+  } else if (tokens.length === 2) {
+    decl.cloneBefore({ prop: sides[0], value: tokens[0]! });
+    decl.prop = sides[1];
+    decl.value = tokens[1]!;
+  }
 }
 
 /** CSS px per `var(--spacing)` step, from the theme's root `--spacing`. */
@@ -194,16 +244,21 @@ function stashMedia(root: Root): void {
     rule.params = params;
     rule.name = MEDIA_STASH;
   });
-  // Stacked Tailwind variants (`sm:max-md:`) nest one query inside another;
-  // a single combined query is what core's parser and matcher handle best.
-  root.walkAtRules(MEDIA_STASH, (rule) => {
-    const child = rule.nodes?.length === 1 ? rule.nodes[0] : undefined;
-    if (child?.type !== 'atrule' || child.name !== MEDIA_STASH) return;
-    const simple = (params: string) => !params.includes(',') && params.startsWith('(');
-    if (!simple(rule.params) || !simple(child.params)) return;
-    rule.params = `${rule.params} and ${child.params}`;
-    child.replaceWith(child.nodes ?? []);
-  });
+  // Stacked Tailwind variants (`sm:max-md:dark:`) can nest arbitrarily deep;
+  // flatten iteratively into a single combined query core evaluates cleanly.
+  const simple = (params: string) => !params.includes(',') && params.startsWith('(');
+  let merged = true;
+  while (merged) {
+    merged = false;
+    root.walkAtRules(MEDIA_STASH, (rule) => {
+      const child = rule.nodes?.length === 1 ? rule.nodes[0] : undefined;
+      if (child?.type !== 'atrule' || child.name !== MEDIA_STASH) return;
+      if (!simple(rule.params) || !simple(child.params)) return;
+      rule.params = `${rule.params} and ${child.params}`;
+      child.replaceWith(child.nodes ?? []);
+      merged = true;
+    });
+  }
 }
 
 function restoreMedia(root: Root): void {
@@ -242,12 +297,13 @@ function guardBefore(root: Root): Map<string, OriginalDeclaration> {
 }
 
 function guardAfter(root: Root, originals: Map<string, OriginalDeclaration>, spacing: number): void {
+  const restored = new Set<string>();
   root.walkDecls((decl) => {
     if (!decl.prop.startsWith(KEEP)) return;
     const key = decl.prop.slice(KEEP.length);
     const original = originals.get(key);
     const parent = decl.parent as Container | undefined;
-    if (!original || !parent) {
+    if (!original || !parent || restored.has(key)) {
       decl.remove();
       return;
     }
@@ -257,9 +313,11 @@ function guardAfter(root: Root, originals: Map<string, OriginalDeclaration>, spa
     if (kept) {
       if (VALUE_PROTECTED.has(original.prop)) kept.value = original.value;
       delete marks(kept)[KEEP_MARK];
+      restored.add(key);
       decl.remove();
       return;
     }
+    restored.add(key);
     decl.replaceWith(
       decl.clone({
         prop: original.prop,

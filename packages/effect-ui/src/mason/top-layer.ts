@@ -94,18 +94,70 @@ function createHost(): { host: RootableView; layer: NSView } {
 // Platform code sits inside inline `__APPLE__` / `__ANDROID__` checks so the
 // NativeScript compiler drops it from the other platform's build.
 
+function syncHostThemeClass(host: NSView, appearance: unknown): void {
+  const isDark = appearance === 'dark';
+  const classes = (host.className ?? '')
+    .split(/\s+/)
+    .filter((c) => c.length > 0 && c !== 'ns-dark' && c !== 'ns-light');
+  classes.push(isDark ? 'ns-dark' : 'ns-light');
+  host.className = classes.join(' ');
+}
+
+function wireThemeSync(host: NSView): () => void {
+  const onAppearance = (args: { newValue?: unknown }) => {
+    syncHostThemeClass(host, args?.newValue);
+  };
+  try {
+    Application.on(Application.systemAppearanceChangedEvent, onAppearance);
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      Application.off(Application.systemAppearanceChangedEvent, onAppearance);
+    } catch {
+      // Already detached.
+    }
+  };
+}
+
 function iosWindow(): UIWindow | undefined {
   if (typeof __APPLE__ !== 'undefined' && __APPLE__) {
     if (typeof UIWindow === 'undefined') return undefined;
     const root = Application.getRootView() as unknown as
       | { nativeViewProtected?: UIView; viewController?: UIViewController }
       | undefined;
-    return (
+    const direct =
       root?.nativeViewProtected?.window ??
       root?.viewController?.view?.window ??
-      UIApplication.sharedApplication.keyWindow ??
-      undefined
-    );
+      UIApplication.sharedApplication.keyWindow;
+    if (direct) return direct;
+    try {
+      const scenes = (UIApplication.sharedApplication as unknown as { connectedScenes?: NSSet<unknown> })
+        .connectedScenes;
+      if (scenes) {
+        const all = scenes.allObjects;
+        for (let i = 0; i < all.count; i++) {
+          const scene = all.objectAtIndex(i) as {
+            activationState?: number;
+            windows?: NSArray<UIWindow>;
+            keyWindow?: UIWindow;
+          };
+          if (scene.keyWindow) return scene.keyWindow;
+          const wins = scene.windows;
+          if (wins && wins.count > 0) {
+            for (let j = 0; j < wins.count; j++) {
+              const w = wins.objectAtIndex(j);
+              if (w.isKeyWindow) return w;
+            }
+            if (scene.activationState === 0) return wins.objectAtIndex(0);
+          }
+        }
+      }
+    } catch {
+      // connectedScenes unavailable on older iOS.
+    }
+    return undefined;
   }
   return undefined;
 }
@@ -131,6 +183,7 @@ function attachIOS(): WindowTopLayer | undefined {
     container.hidden = true;
     window.addSubview(container);
     host.callLoaded();
+    const unwireTheme = wireThemeSync(host);
     return {
       layer,
       owner: window,
@@ -143,6 +196,7 @@ function attachIOS(): WindowTopLayer | undefined {
         return { top: i.top, right: i.right, bottom: i.bottom, left: i.left };
       },
       detach() {
+        unwireTheme();
         container.removeFromSuperview();
         host.callUnloaded();
         host._tearDownUI(true);
@@ -209,6 +263,7 @@ function attachAndroid(): WindowTopLayer | undefined {
     const hostView = host.nativeViewProtected as android.view.View;
     content.addView(hostView, params);
     host.callLoaded();
+    const unwireTheme = wireThemeSync(host);
     return {
       layer,
       owner: activity,
@@ -216,6 +271,7 @@ function attachAndroid(): WindowTopLayer | undefined {
       setActive: () => {},
       safeAreaInsets: () => androidInsets(host),
       detach() {
+        unwireTheme();
         content.removeView(hostView);
         host.callUnloaded();
         host._tearDownUI(true);
@@ -303,17 +359,24 @@ export function createWindowDialogPresenter(options?: WindowDialogPresenterOptio
 
   return {
     sync(dialog, desired, callbacks) {
+      const wrappedCallbacks = {
+        onCancel: callbacks.onCancel,
+        onClose: () => {
+          routed.delete(dialog);
+          callbacks.onClose();
+        },
+      };
       const owner = routed.get(dialog);
       if (owner) {
         if (desired === false) routed.delete(dialog);
-        owner.sync(dialog, desired, callbacks);
+        owner.sync(dialog, desired, wrappedCallbacks);
         return;
       }
       if (desired === false) return;
       const isSheet = (dialog as unknown as Record<string, unknown>)['data-presentation'] === 'sheet';
       const target = (isSheet ? undefined : topLayerPresenter()) ?? fallback;
       routed.set(dialog, target);
-      target.sync(dialog, desired, callbacks);
+      target.sync(dialog, desired, wrappedCallbacks);
     },
 
     dispose(dialog) {

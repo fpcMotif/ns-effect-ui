@@ -46,6 +46,8 @@ export interface NativeAnimateOptions {
   readonly translate?: { readonly x: number; readonly y: number } | undefined;
   readonly rotate?: number | undefined;
   readonly duration?: number | undefined;
+  readonly delay?: number | undefined;
+  readonly curve?: string | undefined;
 }
 
 /**
@@ -59,6 +61,7 @@ export class Host extends Context.Service<
     readonly blur: (node: NSView) => void;
     readonly measure: (node: NSView) => NativeRect;
     readonly animate: (node: NSView, options: NativeAnimateOptions) => Promise<void>;
+    readonly scrollTo?: (node: NSView, offset: number, animated?: boolean) => void;
   }
 >()('@nstudio/nativescript-effect-ui/Native/Host') {}
 
@@ -80,6 +83,10 @@ export interface ValueChangePayload {
 }
 export interface ReturnPressPayload {
   readonly value: string;
+}
+export interface ScrollPayload {
+  readonly scrollX: number;
+  readonly scrollY: number;
 }
 
 export interface BaseEvents {
@@ -104,7 +111,11 @@ export type EventsOf<K extends string> = K extends 'textField' | 'textView' | 's
       ? BaseEvents & {
           readonly valueChange: ValueChangePayload;
         }
-      : BaseEvents;
+      : K extends 'scrollView'
+        ? BaseEvents & {
+            readonly scroll: ScrollPayload;
+          }
+        : BaseEvents;
 
 export interface TagNodeMap {
   readonly stackLayout: StackLayout;

@@ -357,19 +357,26 @@ function findAncestorTag(node: MacosNode, tag: string): MacosNode | undefined {
   return undefined;
 }
 
-function collectFormValues(formNode: MacosNode): Record<string, string> {
-  const out: Record<string, string> = {};
+function collectFormPayload(formNode: MacosNode): {
+  readonly fields: Record<string, string>;
+  readonly entries: ReadonlyArray<readonly [string, string]>;
+  readonly values: Record<string, string>;
+} {
+  const fields: Record<string, string> = {};
+  const entries: Array<readonly [string, string]> = [];
   const walk = (n: MacosNode) => {
-    if (n.kind === 'element' && n.tag === 'input') {
+    if (n.kind === 'element' && (n.tag === 'input' || n.tag === 'textarea' || n.tag === 'select')) {
       const name = n.attrs['name'];
       if (name) {
-        out[name] = String(n.nsInput?.stringValue ?? n.props['value'] ?? '');
+        const val = String(n.nsInput?.stringValue ?? n.props['value'] ?? '');
+        fields[name] = val;
+        entries.push([name, val]);
       }
     }
     for (const c of n.children) walk(c);
   };
   walk(formNode);
-  return out;
+  return { fields, entries, values: fields };
 }
 
 function createMacosElementNode(tag: string): MacosNode {
@@ -435,7 +442,7 @@ function makeNativeHtmlServices(): Context.Context<Html.Host> {
     requestSubmit: (el: any) => {
       const node = el as MacosNode;
       if (!node) return false;
-      return fireBubble(node, 'submit', { values: collectFormValues(node) });
+      return fireBubble(node, 'submit', collectFormPayload(node));
     },
     showPicker: () => false,
   }).pipe(
@@ -592,10 +599,11 @@ export function makeMacosHost(options: {
         }
       };
       view._onClick = () => {
-        if (node.tag === 'button' && node.attrs['type'] === 'submit') {
+        const btnType = (node.attrs['type'] ?? '').toLowerCase();
+        if (node.tag === 'button' && btnType !== 'button' && btnType !== 'reset') {
           const form = findAncestorTag(node, 'form');
           if (form) {
-            fireBubble(form, 'submit', { values: collectFormValues(form) });
+            fireBubble(form, 'submit', collectFormPayload(form));
             return;
           }
         }
@@ -669,8 +677,19 @@ export function makeMacosHost(options: {
         tf.focusRingType = 1; // NSFocusRingTypeNone (drawn cleanly on outer rounded border)
         const del = InputDelegateCtor.new();
         del._onChange = (val: string) => {
-          node.props['value'] = val;
+          const controlled = 'value' in node.props;
+          if (!controlled) {
+            node.props['value'] = val;
+          }
           fireBubble(node, 'input', { value: val });
+          if (controlled) {
+            queueMicrotask(() => {
+              const expected = String(node.props['value'] ?? '');
+              if (node.nsInput && String(node.nsInput.stringValue ?? '') !== expected) {
+                node.nsInput.stringValue = expected;
+              }
+            });
+          }
         };
         del._onFocusChange = (focused: boolean) => {
           setInputContainerFocus(view, focused);
@@ -690,9 +709,11 @@ export function makeMacosHost(options: {
         view.addSubview(tf);
       }
       const tf = node.nsInput;
+      const lineH = Math.ceil(style.fontSize * 1.45);
+      const tfH = Math.min(rect.height, Math.max(20, lineH));
       tf.frame = {
-        origin: { x: style.padLeft, y: Math.max(0, (rect.height - 20) / 2) },
-        size: { width: Math.max(0, rect.width - style.padLeft - style.padRight), height: 22 },
+        origin: { x: style.padLeft, y: Math.max(0, (rect.height - tfH) / 2) },
+        size: { width: Math.max(0, rect.width - style.padLeft - style.padRight), height: tfH },
       };
       tf.font = toNSFont(style.fontSize, style.fontWeight);
       tf.textColor = toNSColor(style.color);
@@ -976,7 +997,7 @@ export function makeMacosHost(options: {
             if (code === 36 || code === 76) {
               const form = findAncestorTag(focused.node, 'form');
               if (form) {
-                fireBubble(form, 'submit', { values: collectFormValues(form) });
+                fireBubble(form, 'submit', collectFormPayload(form));
                 return true;
               }
             }
@@ -1016,9 +1037,10 @@ export function makeMacosHost(options: {
         const pal = dark ? darkPalette : lightPalette;
         const dlgW = 420;
         const ln = buildLayoutNode(dlg, pal.foreground, dark, true);
-        const m = measureNode(ln, dlgW, measureAppKitText);
+        const dlgCache = new WeakMap();
+        const m = measureNode(ln, dlgW, measureAppKitText, dlgCache);
         const dlgH = Math.max(240, m.height + 16);
-        layoutTree(ln, 0, 0, dlgW, dlgH, measureAppKitText);
+        layoutTree(ln, 0, 0, dlgW, dlgH, measureAppKitText, dlgCache);
 
         const panel = g('NSWindow')
           .alloc()
@@ -1028,7 +1050,7 @@ export function makeMacosHost(options: {
             2, // NSBackingStoreBuffered
             false,
           );
-        panel.title = 'New Milestone';
+        panel.title = dlg.attrs['aria-label'] || 'Dialog';
         panel.backgroundColor = toNSColor(pal.card);
         const contentRoot = FlippedNSViewCtor.new();
         contentRoot.wantsLayer = true;
@@ -1071,9 +1093,10 @@ export function makeMacosHost(options: {
         const pal = dark ? darkPalette : lightPalette;
         const dlgW = 420;
         const ln = buildLayoutNode(dlg, pal.foreground, dark, true);
-        const m = measureNode(ln, dlgW, measureAppKitText);
+        const dlgCache = new WeakMap();
+        const m = measureNode(ln, dlgW, measureAppKitText, dlgCache);
         const dlgH = Math.max(240, m.height + 16);
-        layoutTree(ln, 0, 0, dlgW, dlgH, measureAppKitText);
+        layoutTree(ln, 0, 0, dlgW, dlgH, measureAppKitText, dlgCache);
         syncNSViewTree(dlg, dlg.dialogWindow.contentView, true);
         wireKeyViewLoop(dlg, dlg.dialogWindow, true);
       } else if (!wantOpen && isOpen) {
@@ -1110,9 +1133,10 @@ export function makeMacosHost(options: {
     if (!primary) return;
 
     const ln = buildLayoutNode(primary, pal.foreground, dark, false);
-    const m = measureNode(ln, viewportW, measureAppKitText);
+    const cache = new WeakMap();
+    const m = measureNode(ln, viewportW, measureAppKitText, cache);
     const totalH = Math.max(m.height, 100);
-    layoutTree(ln, 0, 0, viewportW, totalH, measureAppKitText);
+    layoutTree(ln, 0, 0, viewportW, totalH, measureAppKitText, cache);
     syncNSViewTree(primary, null, false);
 
     if (primary.nsView) {
@@ -1316,6 +1340,21 @@ export async function run<
   quitItem.target = appDelegate;
   appMenu.addItem(quitItem);
   appMenuItem.submenu = appMenu;
+
+  // Standard Edit menu so Cmd+X / Cmd+C / Cmd+V / Cmd+A work in NSTextField
+  const editMenuItem = g('NSMenuItem').new();
+  mainMenu.addItem(editMenuItem);
+  const editMenu = g('NSMenu').alloc().initWithTitle('Edit');
+  for (const [label, action, key] of [
+    ['Cut', 'cut:', 'x'],
+    ['Copy', 'copy:', 'c'],
+    ['Paste', 'paste:', 'v'],
+    ['Select All', 'selectAll:', 'a'],
+  ] as const) {
+    const item = g('NSMenuItem').alloc().initWithTitleActionKeyEquivalent(label, action, key);
+    editMenu.addItem(item);
+  }
+  editMenuItem.submenu = editMenu;
   NSApp.mainMenu = mainMenu;
 
   const width = options?.width ?? 460;

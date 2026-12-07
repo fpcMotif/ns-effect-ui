@@ -349,6 +349,7 @@ export function makeHost(
       } finally {
         events.setSuppressing(false);
       }
+      events.syncReportedValue(view, next);
       return true;
     }
     if (name === 'checked') {
@@ -393,10 +394,13 @@ export function makeHost(
       revertScheduled = true;
       queueMicrotask(() => {
         revertScheduled = false;
-        for (const node of pendingReverts) {
-          revertControlled(node);
+        try {
+          for (const node of pendingReverts) {
+            revertControlled(node);
+          }
+        } finally {
+          pendingReverts.clear();
         }
-        pendingReverts.clear();
       });
     }
   };
@@ -427,9 +431,22 @@ export function makeHost(
     }
   };
 
+  const accessibleControls = new Set<NSView>();
+  const dirtyAccessible = new Set<NSView>();
+
+  const markAccessibleAncestors = (start: MasonNode | undefined): void => {
+    let cur: MasonNode | undefined = start;
+    while (cur !== undefined) {
+      if (isViewNode(cur) && accessibleControls.has(cur)) dirtyAccessible.add(cur);
+      cur = parents.get(cur);
+    }
+  };
+
   const removedSubtree = (node: MasonNode): void => {
     if (isViewNode(node)) {
       accessibleControls.delete(node);
+      dirtyAccessible.delete(node);
+      pendingReverts.delete(node);
       const tag = tagOf(node);
       for (const h of hooks) h.removed?.(node, tag);
     }
@@ -438,19 +455,16 @@ export function makeHost(
     }
   };
 
-  /**
-   * An accessibility element hides its descendants from VoiceOver/TalkBack, so
-   * buttons and links without `aria-label` get their text content as label.
-   */
-  const accessibleControls = new Set<NSView>();
-
   const refreshAccessibilityLabels = (): void => {
-    for (const view of accessibleControls) {
+    if (dirtyAccessible.size === 0) return;
+    for (const view of dirtyAccessible) {
+      if (!accessibleControls.has(view)) continue;
       const anyView = view as unknown as Record<string, unknown>;
       if (anyView['aria-label'] != null) continue;
       const label = textOf(view).replace(/\s+/g, ' ').trim();
       if (anyView['accessibilityLabel'] !== label) anyView['accessibilityLabel'] = label;
     }
+    dirtyAccessible.clear();
   };
 
   const followLink = (href: string): boolean => {
@@ -484,6 +498,7 @@ export function makeHost(
       const tagName = getTagName(view);
       if (tagName !== undefined && initAccessibility(view, tagName)) {
         accessibleControls.add(view);
+        dirtyAccessible.add(view);
       }
       if (tagName === 'button') {
         events.wireSubmitTrigger(view);
@@ -512,6 +527,8 @@ export function makeHost(
       // (see MasonKit `common.js` `_installTextNodeProxy`), updating native text
       // and requesting layout automatically.
       node.data = text;
+      markAccessibleAncestors(parents.get(node));
+      for (const h of hooks) h.setText?.(node, text);
     },
 
     setAttr(node, name, value, previous) {
@@ -524,6 +541,9 @@ export function makeHost(
         return;
       }
       applyAttr(node, name, value, previous);
+      if (lower === 'aria-label' && accessibleControls.has(node)) {
+        dirtyAccessible.add(node);
+      }
       if (INPUT_TRAIT_ATTRS.has(lower)) {
         if (tagName === 'input' || tagName === 'textarea') syncNativeInput(node, tagName);
       }
@@ -540,8 +560,14 @@ export function makeHost(
         if (value === undefined) {
           wanted?.delete(name);
           const tag = tagOf(node);
-          if (!anyHook((h) => h.setControlled?.(node, tag, name, undefined)) && name === 'popoverOpen') {
-            setPopoverOpenState(node, false);
+          if (!anyHook((h) => h.setControlled?.(node, tag, name, undefined))) {
+            if (name === 'popoverOpen') {
+              setPopoverOpenState(node, false);
+            } else if (name === 'value') {
+              writeCoreControlledProp(node, 'value', '');
+            } else if (name === 'checked' || name === 'open') {
+              writeCoreControlledProp(node, name, false);
+            }
           }
         } else {
           if (wanted === undefined) {
@@ -562,6 +588,7 @@ export function makeHost(
       const oldParent = parents.get(node);
       if (oldParent !== undefined) {
         detachLogical(node);
+        markAccessibleAncestors(oldParent);
         childrenChanged(oldParent);
       }
 
@@ -575,22 +602,27 @@ export function makeHost(
       siblings.splice(insertIndex, 0, node);
       parents.set(node, parent);
       attachNative(parent, node, nativeRef);
+      markAccessibleAncestors(parent);
       for (const h of hooks) h.inserted?.(node);
     },
 
     remove(node) {
       removedSubtree(node);
       const parent = parents.get(node);
-      if (parent !== undefined) childrenChanged(parent);
       detachLogical(node);
+      if (parent !== undefined) {
+        markAccessibleAncestors(parent);
+        childrenChanged(parent);
+      }
     },
 
     removeChildren(parent, nodes) {
-      childrenChanged(parent);
       for (const node of nodes) {
         removedSubtree(node);
         detachLogical(node);
       }
+      markAccessibleAncestors(parent);
+      childrenChanged(parent);
     },
 
     parentOf(node) {
@@ -629,6 +661,9 @@ export function makeHost(
 
     dispose() {
       for (const h of hooks) h.dispose?.();
+      accessibleControls.clear();
+      dirtyAccessible.clear();
+      pendingReverts.clear();
     },
   };
 }
@@ -808,8 +843,14 @@ export function run<
       (appRoot as unknown as Record<string, unknown>)['iosOverflowSafeArea'] = true;
       appRoot.addChild(frame);
       appRoot.addChild(topLayer);
-      appRoot.once('loaded', () => {
-        installTapToDismissKeyboard(appRoot);
+      let uninstallTapDismiss: (() => void) | undefined;
+      appRoot.on('loaded', () => {
+        uninstallTapDismiss?.();
+        uninstallTapDismiss = installTapToDismissKeyboard(appRoot);
+      });
+      appRoot.on('unloaded', () => {
+        uninstallTapDismiss?.();
+        uninstallTapDismiss = undefined;
       });
       safeAreaOf = () => safeAreaInsetsOf(appRoot);
       return appRoot;

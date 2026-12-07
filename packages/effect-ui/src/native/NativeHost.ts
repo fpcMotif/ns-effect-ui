@@ -81,7 +81,7 @@ interface EventEntry {
   handlers: Readonly<Record<string, View.Handler<unknown, any>>>;
   options: Readonly<Record<string, View.EventOptions>>;
   dispatch: Renderer.Dispatch;
-  readonly wired: Set<string>;
+  readonly wired: Map<string, (args?: unknown) => void>;
 }
 
 export interface MakeNativeHostOptions {
@@ -129,7 +129,19 @@ export function makeNativeHostService(): Context.Service.Shape<typeof Native.Hos
       };
     },
     animate(node, options) {
-      return node.animate(options as never);
+      try {
+        return Promise.resolve(node.animate(options as never)).catch(() => {});
+      } catch {
+        return Promise.resolve();
+      }
+    },
+    scrollTo(node, offset, animated = true) {
+      try {
+        (node as unknown as { scrollToVerticalOffset?: (y: number, a: boolean) => void })
+          .scrollToVerticalOffset?.(offset, animated);
+      } catch {
+        // Ignore non-scrollable views.
+      }
     },
   };
 }
@@ -137,7 +149,9 @@ export function makeNativeHostService(): Context.Service.Shape<typeof Native.Hos
 /**
  * Builds a `Renderer.Host<NativeNode>` over NativeScript core views.
  */
-export function makeHost(options?: MakeNativeHostOptions | undefined): Renderer.Host<NativeNode> {
+export function makeHost(
+  options?: MakeNativeHostOptions | undefined,
+): Renderer.Host<NativeNode> & { readonly dispose: () => void } {
   ensureRuntimeGlobals();
 
   const catalogue: Record<string, new () => NSView> = {
@@ -148,8 +162,72 @@ export function makeHost(options?: MakeNativeHostOptions | undefined): Renderer.
   const parents = new WeakMap<NativeNode, NativeNode>();
   const childrenMap = new WeakMap<NativeNode, Array<NativeNode>>();
   const events = new WeakMap<NSView, EventEntry>();
+  const wiredViews = new Set<NSView>();
+  const controlledValues = new WeakMap<NSView, Map<string, unknown>>();
+  const pendingReverts = new Map<NSView, Map<string, unknown>>();
+  let revertScheduled = false;
   let suppressing = false;
   let lastTitle: string | undefined;
+
+  const scheduleRevert = (view: NSView, prop: string): void => {
+    const controlled = controlledValues.get(view);
+    if (!controlled || !controlled.has(prop)) return;
+    let map = pendingReverts.get(view);
+    if (!map) {
+      map = new Map();
+      pendingReverts.set(view, map);
+    }
+    map.set(prop, controlled.get(prop));
+    if (revertScheduled) return;
+    revertScheduled = true;
+    queueMicrotask(() => {
+      revertScheduled = false;
+      const batch = [...pendingReverts.entries()];
+      pendingReverts.clear();
+      suppressing = true;
+      try {
+        for (const [targetView, props] of batch) {
+          const currentControlled = controlledValues.get(targetView);
+          const rec = targetView as unknown as Record<string, unknown>;
+          for (const [k] of props) {
+            if (!currentControlled || !currentControlled.has(k)) continue;
+            const desired = currentControlled.get(k);
+            if (rec[k] !== desired) rec[k] = desired;
+          }
+        }
+      } finally {
+        suppressing = false;
+      }
+    });
+  };
+
+  const unwireView = (view: NSView): void => {
+    const entry = events.get(view);
+    if (entry) {
+      for (const [name, listener] of entry.wired) {
+        if (typeof view.off === 'function') view.off(name, listener);
+      }
+      entry.wired.clear();
+      events.delete(view);
+    }
+    const target = view as unknown as Record<string, unknown>;
+    const prevAction = target['__nsNativeActionCb'] as ((ev?: unknown) => void) | undefined;
+    if (prevAction && typeof view.off === 'function') {
+      view.off('tap', prevAction);
+      target['__nsNativeActionCb'] = undefined;
+    }
+    wiredViews.delete(view);
+    pendingReverts.delete(view);
+    controlledValues.delete(view);
+  };
+
+  const unwireTree = (node: NativeNode): void => {
+    const children = childrenMap.get(node) ?? (isNativeContainer(node) ? node.children : undefined);
+    if (children) {
+      for (const child of children) unwireTree(child);
+    }
+    if (!isNativeContainer(node)) unwireView(node);
+  };
 
   const getChildren = (node: NativeNode): Array<NativeNode> => {
     if (isNativeContainer(node)) return node.children;
@@ -205,18 +283,44 @@ export function makeHost(options?: MakeNativeHostOptions | undefined): Renderer.
 
     setAttr(node, name, value) {
       if (isNativeContainer(node)) return;
-      if (name === 'class') node.className = value ?? '';
-      else if (name === 'id') node.id = value ?? '';
-      else (node as unknown as Record<string, unknown>)[name] = value;
+      if (name === 'class') {
+        const next = value ?? '';
+        // NativeScript CSS selector quirk: clear before swapping classes so stale
+        // style properties from the previous class do not linger.
+        if (node.className && next && node.className !== next) {
+          node.className = '';
+        }
+        node.className = next;
+      } else if (name === 'id') {
+        node.id = value ?? '';
+      } else {
+        (node as unknown as Record<string, unknown>)[name] = value;
+      }
     },
 
     setProp(node, name, value) {
       if (isNativeContainer(node)) return;
       const target = node as unknown as Record<string, unknown>;
-      if (name === 'style' && typeof value === 'object' && value !== null) {
-        const style = node.style as unknown as Record<string, unknown>;
-        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-          style[k] = v;
+      if (name === 'style') {
+        if (typeof value === 'object' && value !== null) {
+          const style = node.style as unknown as Record<string, unknown>;
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+            try {
+              style[k] = v;
+            } catch {
+              // Ignore unsupported platform style properties.
+            }
+          }
+        }
+        return;
+      }
+      if (name === 'rows' || name === 'columns') {
+        if (typeof value === 'string') {
+          try {
+            target[name] = value;
+          } catch {
+            // Ignore invalid GridLayout spec string.
+          }
         }
         return;
       }
@@ -248,16 +352,36 @@ export function makeHost(options?: MakeNativeHostOptions | undefined): Renderer.
           const cb = () => fn();
           target['__nsNativeActionCb'] = cb;
           if (typeof node.on === 'function') node.on('tap', cb);
+          wiredViews.add(node);
         } else {
           target['__nsNativeActionCb'] = undefined;
         }
         return;
       }
       if (controlledProps.has(name)) {
-        if (target[name] === value) return;
+        let map = controlledValues.get(node);
+        const normalized =
+          value === undefined
+            ? name === 'checked'
+              ? false
+              : name === 'value'
+                ? 0
+                : ''
+            : value;
+        if (value === undefined) {
+          map?.delete(name);
+        } else {
+          if (!map) {
+            map = new Map();
+            controlledValues.set(node, map);
+          }
+          map.set(name, normalized);
+        }
+        pendingReverts.get(node)?.delete(name);
+        if (target[name] === normalized) return;
         suppressing = true;
         try {
-          target[name] = value;
+          target[name] = normalized;
         } finally {
           suppressing = false;
         }
@@ -285,6 +409,7 @@ export function makeHost(options?: MakeNativeHostOptions | undefined): Renderer.
 
     remove(node) {
       detachChild(node);
+      unwireTree(node);
     },
 
     parentOf(node) {
@@ -303,50 +428,76 @@ export function makeHost(options?: MakeNativeHostOptions | undefined): Renderer.
       if (isNativeContainer(node)) return;
       let entry = events.get(node);
       if (entry === undefined) {
-        entry = { handlers, options: eventOptions, dispatch, wired: new Set() };
+        entry = { handlers, options: eventOptions, dispatch, wired: new Map() };
         events.set(node, entry);
+        wiredViews.add(node);
       } else {
         entry.handlers = handlers;
         entry.options = eventOptions;
         entry.dispatch = dispatch;
       }
 
+      for (const [name, listener] of [...entry.wired.entries()]) {
+        if (!(name in handlers)) {
+          if (typeof node.off === 'function') node.off(name, listener);
+          entry.wired.delete(name);
+        }
+      }
+
       for (const name in handlers) {
         if (entry.wired.has(name)) continue;
-        entry.wired.add(name);
+        let listener: (args?: unknown) => void;
         if (name === 'textChange') {
-          node.on('textChange', () => {
+          listener = () => {
             if (suppressing) return;
             fire(node, 'textChange', {
               value: String((node as unknown as { text?: string }).text ?? ''),
             });
-          });
+            scheduleRevert(node, 'text');
+          };
         } else if (name === 'checkedChange') {
-          node.on('checkedChange', () => {
+          listener = () => {
             if (suppressing) return;
             fire(node, 'checkedChange', {
               checked: Boolean((node as unknown as { checked?: boolean }).checked),
             });
-          });
+            scheduleRevert(node, 'checked');
+          };
         } else if (name === 'valueChange') {
-          node.on('valueChange', () => {
+          listener = () => {
             if (suppressing) return;
             fire(node, 'valueChange', {
               value: Number((node as unknown as { value?: number }).value ?? 0),
             });
-          });
+            scheduleRevert(node, 'value');
+          };
         } else if (name === 'returnPress' || name === 'submit') {
-          node.on(name, () => {
+          listener = () => {
             fire(node, name, {
               value: String((node as unknown as { text?: string }).text ?? ''),
             });
-          });
+          };
+        } else if (name === 'scroll') {
+          listener = (args) => {
+            const ev = args as { scrollX?: number; scrollY?: number } | undefined;
+            fire(node, 'scroll', {
+              scrollX: Number(ev?.scrollX ?? 0),
+              scrollY: Number(ev?.scrollY ?? 0),
+            });
+          };
         } else {
-          node.on(name, () => {
+          listener = () => {
             fire(node, name, {});
-          });
+          };
         }
+        entry.wired.set(name, listener);
+        node.on(name, listener);
       }
+    },
+
+    dispose() {
+      for (const view of [...wiredViews]) unwireView(view);
+      pendingReverts.clear();
     },
 
     elements: [Native.name],
@@ -366,10 +517,14 @@ export function makeHost(options?: MakeNativeHostOptions | undefined): Renderer.
 export const layer = (
   options?: MakeNativeHostOptions | undefined,
 ): Layer.Layer<Renderer.Renderer | Native.Host> =>
-  Layer.succeedContext(
-    Context.make(Renderer.Renderer, { host: makeHost(options) }).pipe(
-      Context.add(Native.Host, makeNativeHostService()),
-    ),
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const host = makeHost(options);
+      yield* Effect.addFinalizer(() => Effect.sync(host.dispose));
+      return Context.make(Renderer.Renderer, { host }).pipe(
+        Context.add(Native.Host, makeNativeHostService()),
+      );
+    }),
   );
 
 export const mountEffect = <
@@ -392,17 +547,21 @@ export const mountEffect = <
   never,
   Exclude<R | RF | RP, Native.Host> | Scope.Scope
 > =>
-  Effect.provideContext(
-    Renderer.mount(component as any, props as any, container, {
-      fallback: options?.fallback as any,
-      query: options?.query,
-      head: options?.head,
-      onEmit: options?.onEmit,
-    }),
-    Context.make(Renderer.Renderer, { host: makeHost(options?.host) }).pipe(
-      Context.add(Native.Host, makeNativeHostService()),
-    ),
-  ) as any;
+  Effect.gen(function* () {
+    const host = makeHost(options?.host);
+    yield* Effect.addFinalizer(() => Effect.sync(host.dispose));
+    return yield* Effect.provideContext(
+      Renderer.mount(component as any, props as any, container, {
+        fallback: options?.fallback as any,
+        query: options?.query,
+        head: options?.head,
+        onEmit: options?.onEmit,
+      }),
+      Context.make(Renderer.Renderer, { host }).pipe(
+        Context.add(Native.Host, makeNativeHostService()),
+      ),
+    );
+  }) as any;
 
 export const mount = <
   Name extends string,

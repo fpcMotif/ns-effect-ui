@@ -19,6 +19,7 @@ import {
 } from '@triniwiz/nativescript-masonkit/svg-path-commands.js';
 import type { ElementConstructor, MasonNode } from './elements.js';
 import { makeAttrStore, type Extension } from './extension.js';
+import { convertModernColor } from '../postcss/color.js';
 
 /** Tags whose geometry the scene builder draws (plus `a`, drawn as a group). */
 export const SVG_TAGS: ReadonlySet<string> = new Set([
@@ -605,7 +606,8 @@ function rgbaOf(css: string): Rgba | null {
   let cached = colorCache.get(css);
   if (cached !== undefined) return cached;
   try {
-    cached = Color.isValid(css) ? new Color(css) : null;
+    const normalized = convertModernColor(css);
+    cached = Color.isValid(normalized) ? new Color(normalized) : null;
   } catch {
     cached = null;
   }
@@ -703,7 +705,9 @@ function renderIOS(host: UIView, scene: SvgScene): void {
       shapeLayer.lineJoin = IOS_JOINS[shape.lineJoin]();
       shapeLayer.miterLimit = shape.miterLimit;
       if (shape.dashArray) {
-        shapeLayer.lineDashPattern = shape.dashArray as unknown as NSArray<number>;
+        const pattern = NSMutableArray.alloc<number>().initWithCapacity(shape.dashArray.length);
+        for (const d of shape.dashArray) pattern.addObject(d);
+        shapeLayer.lineDashPattern = pattern as unknown as NSArray<number>;
         shapeLayer.lineDashPhase = shape.dashOffset;
       }
       shapeLayer.opacity = shape.opacity;
@@ -1116,6 +1120,9 @@ export function svgExtension(): Extension {
               }),
             );
           }
+          dirty.clear();
+        },
+        dispose: () => {
           dirty.clear();
         },
       };

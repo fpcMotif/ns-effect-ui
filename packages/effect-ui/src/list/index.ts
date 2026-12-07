@@ -59,6 +59,11 @@ function heightOf(
   return h !== undefined && h > 0 ? h : estimated;
 }
 
+function hasMeasuredHeights(measured: Readonly<Record<string, number>>): boolean {
+  for (const _ in measured) return true;
+  return false;
+}
+
 function computeRange(
   totalCount: number,
   scrollOffset: number,
@@ -73,28 +78,36 @@ function computeRange(
 
   const minY = Math.max(0, scrollOffset - overscanPx);
   const maxY = scrollOffset + Math.max(1, viewportHeight) + overscanPx;
+  const est = Math.max(1, estimatedItemHeight);
 
-  let y = 0;
   let startIndex = 0;
-  let foundStart = false;
   let endIndex = totalCount - 1;
 
-  for (let i = 0; i < totalCount; i++) {
-    const h = heightOf(i, measuredHeights, estimatedItemHeight);
-    const nextY = y + h;
-    if (!foundStart && nextY >= minY) {
-      startIndex = i;
-      foundStart = true;
+  if (!hasMeasuredHeights(measuredHeights)) {
+    // O(1) fast path when every row uses the uniform estimated height.
+    startIndex = Math.min(totalCount - 1, Math.floor(minY / est));
+    endIndex = Math.max(startIndex, Math.min(totalCount - 1, Math.floor(maxY / est)));
+  } else {
+    let y = 0;
+    let foundStart = false;
+
+    for (let i = 0; i < totalCount; i++) {
+      const h = heightOf(i, measuredHeights, est);
+      const nextY = y + h;
+      if (!foundStart && nextY >= minY) {
+        startIndex = i;
+        foundStart = true;
+      }
+      if (foundStart && y > maxY) {
+        endIndex = Math.max(startIndex, i - 1);
+        break;
+      }
+      y = nextY;
     }
-    if (foundStart && y > maxY) {
-      endIndex = Math.max(startIndex, i - 1);
-      break;
-    }
-    y = nextY;
   }
 
   const visibleSpan = endIndex - startIndex + 1;
-  const maxPool = Math.ceil((viewportHeight + overscanPx * 2) / Math.max(1, estimatedItemHeight)) + 4;
+  const maxPool = Math.ceil((viewportHeight + overscanPx * 2) / est) + 4;
   return {
     startIndex,
     endIndex,
@@ -191,18 +204,45 @@ export function measureHeight(
  * Updates total item count (e.g. after filtering or appending rows).
  */
 export function setCount(model: VirtualListModel, totalCount: number): VirtualListModel {
-  if (totalCount === model.totalCount) return model;
+  const nextCount = Math.max(0, totalCount);
+  if (nextCount === model.totalCount) return model;
+
+  let nextMeasured = model.measuredHeights;
+  if (nextCount < model.totalCount && hasMeasuredHeights(model.measuredHeights)) {
+    const pruned: Record<string, number> = {};
+    for (const [k, v] of Object.entries(model.measuredHeights)) {
+      const idx = Number(k);
+      if (Number.isInteger(idx) && idx >= 0 && idx < nextCount) {
+        pruned[k] = v;
+      }
+    }
+    nextMeasured = pruned;
+  }
+
+  let totalHeight = 0;
+  if (!hasMeasuredHeights(nextMeasured)) {
+    totalHeight = nextCount * Math.max(1, model.estimatedItemHeight);
+  } else {
+    for (let i = 0; i < nextCount; i++) {
+      totalHeight += heightOf(i, nextMeasured, model.estimatedItemHeight);
+    }
+  }
+  const maxOffset = Math.max(0, totalHeight - model.viewportHeight);
+  const scrollOffset = Math.min(model.scrollOffset, maxOffset);
+
   const range = computeRange(
-    totalCount,
-    model.scrollOffset,
+    nextCount,
+    scrollOffset,
     model.viewportHeight,
     model.overscanPx,
     model.estimatedItemHeight,
-    model.measuredHeights,
+    nextMeasured,
   );
   return {
     ...model,
-    totalCount,
+    totalCount: nextCount,
+    scrollOffset,
+    measuredHeights: nextMeasured,
     startIndex: range.startIndex,
     endIndex: range.endIndex,
     poolSize: Math.max(model.poolSize, range.poolSize),
@@ -231,10 +271,15 @@ export function computeWindow<A>(
   const start = Math.max(0, Math.min(model.startIndex, count - 1));
   const end = Math.max(start, Math.min(model.endIndex, count - 1));
   const pool = Math.max(1, model.poolSize);
+  const uniform = !hasMeasuredHeights(model.measuredHeights);
 
   let topSpacerPx = 0;
-  for (let i = 0; i < start; i++) {
-    topSpacerPx += heightOf(i, model.measuredHeights, model.estimatedItemHeight);
+  if (uniform) {
+    topSpacerPx = start * model.estimatedItemHeight;
+  } else {
+    for (let i = 0; i < start; i++) {
+      topSpacerPx += heightOf(i, model.measuredHeights, model.estimatedItemHeight);
+    }
   }
 
   let offsetY = topSpacerPx;
@@ -248,7 +293,7 @@ export function computeWindow<A>(
   }> = [];
 
   for (let i = start; i <= end; i++) {
-    const h = heightOf(i, model.measuredHeights, model.estimatedItemHeight);
+    const h = uniform ? model.estimatedItemHeight : heightOf(i, model.measuredHeights, model.estimatedItemHeight);
     const slot = i % pool;
     visibleItems.push({
       index: i,
@@ -262,8 +307,12 @@ export function computeWindow<A>(
   }
 
   let bottomSpacerPx = 0;
-  for (let i = end + 1; i < count; i++) {
-    bottomSpacerPx += heightOf(i, model.measuredHeights, model.estimatedItemHeight);
+  if (uniform) {
+    bottomSpacerPx = (count - 1 - end) * model.estimatedItemHeight;
+  } else {
+    for (let i = end + 1; i < count; i++) {
+      bottomSpacerPx += heightOf(i, model.measuredHeights, model.estimatedItemHeight);
+    }
   }
 
   return {

@@ -95,6 +95,7 @@ function findPresenter(openStack: ReadonlyArray<ActiveModal>): NSView | undefine
 export function createDialogPresenter(): DialogPresenter {
   const active = new Map<NSView, ActiveModal>();
   const stack: Array<ActiveModal> = [];
+  const clickGuarded = new WeakSet<NSView>();
 
   const detachFromStack = (entry: ActiveModal): void => {
     const idx = stack.indexOf(entry);
@@ -145,6 +146,21 @@ export function createDialogPresenter(): DialogPresenter {
       // UISheetPresentationController (with Liquid Glass on iOS 26+) / Android bottom sheet.
       const root = new Div() as unknown as NSView;
       root.className = `${currentThemeClass()} ${isSheet ? 'ns-effect-sheet-host' : 'ns-effect-dialog-host'}`;
+      const anyRoot = root as unknown as Record<string, unknown>;
+      anyRoot['iosOverflowSafeAreaEnabled'] = false;
+      if (!isSheet) {
+        // Android API 35+ edge-to-edge: fullscreen modals receive unconsumed
+        // window insets that inflate every descendant Label unless consumed.
+        anyRoot['androidOverflowEdge'] = 'dont-apply';
+        root.on('androidOverflowInset', (args) => {
+          const inset = (args as unknown as { inset?: Record<string, unknown> })?.inset;
+          if (!inset) return;
+          inset['topConsumed'] = true;
+          inset['bottomConsumed'] = true;
+          inset['leftConsumed'] = true;
+          inset['rightConsumed'] = true;
+        });
+      }
       const rootStyle = root.style as unknown as Record<string, unknown>;
       rootStyle['display'] = 'flex';
       rootStyle['flexDirection'] = 'column';
@@ -167,12 +183,15 @@ export function createDialogPresenter(): DialogPresenter {
       }
 
       // Consume taps on the dialog card itself so they don't bubble to the backdrop.
-      dialog.on('click', (event) => {
-        const ev = event as unknown as Record<string, unknown> | undefined;
-        if (typeof ev?.['stopPropagation'] === 'function') {
-          (ev['stopPropagation'] as () => void)();
-        }
-      });
+      if (!clickGuarded.has(dialog)) {
+        clickGuarded.add(dialog);
+        dialog.on('click', (event) => {
+          const ev = event as unknown as Record<string, unknown> | undefined;
+          if (typeof ev?.['stopPropagation'] === 'function') {
+            (ev['stopPropagation'] as () => void)();
+          }
+        });
+      }
 
       if (!isSheet && !isPopover) {
         root.on('click', () => {
@@ -278,6 +297,7 @@ export function createTopLayerDialogPresenter(
   const shown = new Map<NSView, Shown>();
   const sheets = new Set<NSView>();
   const clickGuarded = new WeakSet<NSView>();
+  let backWired = false;
   const layerAsParent = layer as unknown as {
     addChild: (child: NSView) => void;
     removeChild: (child: NSView) => void;
@@ -294,10 +314,16 @@ export function createTopLayerDialogPresenter(
     const any = shown.size > 0;
     layer.visibility = any ? 'visible' : 'collapse';
     options?.onActiveChange?.(any);
+    if (any === backWired) return;
     const android = (Application as unknown as { android?: { on?: Function; off?: Function } }).android;
     try {
-      if (any) android?.on?.('activityBackPressed', onBackPressed);
-      else android?.off?.('activityBackPressed', onBackPressed);
+      if (any) {
+        android?.on?.('activityBackPressed', onBackPressed);
+        backWired = true;
+      } else {
+        android?.off?.('activityBackPressed', onBackPressed);
+        backWired = false;
+      }
     } catch {
       // Not on Android.
     }
@@ -352,7 +378,13 @@ export function createTopLayerDialogPresenter(
       if (sheets.has(dialog) || (desired !== false && dialogAttrs['data-presentation'] === 'sheet')) {
         if (desired === false) sheets.delete(dialog);
         else sheets.add(dialog);
-        fallback.sync(dialog, desired, callbacks);
+        fallback.sync(dialog, desired, {
+          onCancel: callbacks.onCancel,
+          onClose: () => {
+            sheets.delete(dialog);
+            callbacks.onClose();
+          },
+        });
         return;
       }
       if (desired === false) {
@@ -365,6 +397,7 @@ export function createTopLayerDialogPresenter(
       const popover = desired === 'popover';
       const wrapper = new Div() as unknown as NSView;
       wrapper.className = `${currentThemeClass()} ns-effect-dialog-host`;
+      (wrapper as unknown as Record<string, unknown>)['iosOverflowSafeAreaEnabled'] = false;
       const ws = wrapper.style as unknown as Record<string, unknown>;
       ws['position'] = 'absolute';
       ws['left'] = 0;

@@ -304,16 +304,26 @@ function dismissClass(): new () => NSObject {
  * The recognizer never cancels touches and recognizes alongside MasonKit's,
  * so taps still reach the element underneath. Returns an uninstaller.
  */
+const dismissInstalled = new WeakMap<NSView, { readonly target: NSObject; readonly recognizer: UITapGestureRecognizer }>();
+
 export function installTapToDismissKeyboard(view: NSView): () => void {
   if (!isApple()) return () => {};
   const native = (view as unknown as { nativeViewProtected?: UIView }).nativeViewProtected;
   if (!native) return () => {};
+  const prev = dismissInstalled.get(view);
+  if (prev !== undefined) {
+    native.removeGestureRecognizer(prev.recognizer);
+    dismissInstalled.delete(view);
+  }
   const target = new (dismissClass())();
   const recognizer = UITapGestureRecognizer.alloc().initWithTargetAction(target, 'tapped');
   recognizer.cancelsTouchesInView = false;
   recognizer.delegate = target as unknown as UIGestureRecognizerDelegate;
+  dismissInstalled.set(view, { target, recognizer });
   native.addGestureRecognizer(recognizer);
   return () => {
+    if (dismissInstalled.get(view)?.recognizer === recognizer) dismissInstalled.delete(view);
+    recognizer.delegate = null as unknown as UIGestureRecognizerDelegate;
     native.removeGestureRecognizer(recognizer);
   };
 }

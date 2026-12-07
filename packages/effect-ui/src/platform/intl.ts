@@ -56,9 +56,17 @@ function createAppleIntlBackend(): IntlBackend {
   const patterns = new Map<string, string>();
   const dateFormatters = new Map<string, NSDateFormatter>();
   const numberFormatters = new Map<string, NSNumberFormatter>();
-  let defaultTag: string | undefined;
+  let lastIdentifier: string | undefined;
+  let lastTag: string | undefined;
 
-  const defaultLocale = () => (defaultTag ??= platformLocaleToTag(NSLocale.currentLocale.localeIdentifier));
+  const defaultLocale = () => {
+    const id = NSLocale.currentLocale.localeIdentifier;
+    if (id !== lastIdentifier || lastTag === undefined) {
+      lastIdentifier = id;
+      lastTag = platformLocaleToTag(id);
+    }
+    return lastTag;
+  };
 
   // The current locale carries the user's overrides (24-hour clock, region),
   // which an identifier-built NSLocale drops.
