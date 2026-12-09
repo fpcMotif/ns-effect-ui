@@ -1322,7 +1322,7 @@ export async function run<
   // NSApplicationActivationPolicyRegular = 0
   NSApp.setActivationPolicy(0);
 
-  const appDelegate = AppDelegateCtor.new();
+  const appDelegate = new AppDelegateCtor();
   NSApp.delegate = appDelegate;
 
   // Build native macOS menu bar (Cmd+Q to quit cleanly)
